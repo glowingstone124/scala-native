@@ -2,6 +2,44 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Word-at-a-time Latin-1 detection
+
+The optional runtime patch checks the high bytes of four aligned UTF-16 code units at a time when constructing a compact string from a character array. It checks the leading and trailing units individually and preserves the managed copy into the compact backing array. Apply it from the Scala Native repository root. [Runtime patch](scala-native-latin1-word.patch)
+
+| Seed | Baseline wins | Latin-1 wins | Baseline time / jrsonnet | Latin-1 time / jrsonnet | Template, baseline / Latin-1 / jrsonnet |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 18687 | 17/34 | 17/34 | 0.801 | 0.799 | 8.907 / 8.288 / 6.857 ms |
+| 31327 | 17/34 | 17/34 | 0.795 | 0.793 | 8.178 / 7.738 / 6.167 ms |
+
+Both sjsonnet binaries used the same application inputs and an Immix heap initialized to 96 MiB. Each binary was profiled independently using the same synthetic PGO inputs and measured over 20 interleaved fresh processes per fixture. The 34 output-equivalent fixtures determine the time ratios and win counts. Both sjsonnet builds matched stdout on all 35 fixtures. [Seed 18687](latin1-word-18687.json) · [Seed 31327](latin1-word-31327.json)
+
+Scala Native passed 314 focused String, StringBuilder, StringBuffer and NIO tests, with eight ignored and one skipped. The test checkout included the default-filesystem experiment below. The timed executable overlaid the String change and matched 300 repeated stdout checks. The patch remains optional given the unchanged suite win counts. [Repeated output hashes](engine-latin1-word-immix-pgo-96m-verified.json)
+
+## Inline fields in object inheritance
+
+The experimental sjsonnet patch preserves single-field and small-object storage when adding a super object. Inherited key collection reads these fields in declaration order and applies each visibility override. Apply it after `sjsonnet-makearray-floor.patch` to reproduce the candidate. [Object inheritance patch](sjsonnet-inline-inheritance.patch)
+
+| Workload | Baseline | Inline inheritance | jrsonnet 0.5.0-pre98 |
+| --- | ---: | ---: | ---: |
+| 100,000 overlays with field reads | 44.085 ms / 111.84 MiB | 41.607 ms / 101.62 MiB | 113.513 ms / 172.80 MiB |
+| Render 25,000 inherited objects | 29.706 ms / 85.38 MiB | 28.095 ms / 76.86 MiB | 39.178 ms / 49.38 MiB |
+| `bench.08` object Fibonacci | 4.490 ms / 5.11 MiB | 4.569 ms / 5.17 MiB | 3.839 ms / 3.11 MiB |
+
+The focused comparison used 20 interleaved fresh processes and five peak RSS samples per engine and fixture. The full-suite runs used 20 interleaved fresh processes per engine and fixture. Both sjsonnet builds used literal PGO and a 96 MiB initial Immix heap on the Apple M3 Max. [Focused timings and inputs](inline-inheritance-micro-7219.json)
+
+| Full-suite seed | Baseline wins | Inline wins | Baseline time / jrsonnet | Inline time / jrsonnet | kube-prometheus, baseline / inline / jrsonnet |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8063 | 18/34 | 17/34 | 0.794 | 0.800 | 87.568 / 86.131 / 90.508 ms |
+| 21947 | 17/34 | 18/34 | 0.802 | 0.806 | 92.974 / 91.571 / 95.868 ms |
+
+The two sjsonnet builds matched stdout on all 35 fixtures in both runs. The runner now passes the pinned Graal vendor path directly. This gives both engines identical `std.thisFile` output on GraalVM CI and increases the number of comparable fixtures to 34. `manifestTomlEx` still produces a different JSON string. The geometric mean uses the 34 fixtures with equivalent results and favors the baseline over the inline candidate in both runs. [Seed 8063](inline-inheritance-8063.json) · [Seed 21947](inline-inheritance-21947.json)
+
+Scala 3.3.8 passed 692 JVM and 590 Native tests. Applying the ten application patches in order to sjsonnet at `63734a0` reproduced the tested `Val.scala`. The candidate also passed 20 CLI cases and 300 repeated stdout checks. [Repeated output hashes](engine-inline-inheritance-immix-pgo-96m-verified.json)
+
+## Default filesystem startup experiment
+
+The runtime candidate accessed the default filesystem directly and deferred the Unix and Windows file attribute view maps until first use. With 50 interleaved processes, the `-e null` median was 4.262 ms versus 4.290 ms on the baseline and 3.446 ms on jrsonnet. Reading a file containing only `null` took 4.419 ms versus 4.371 and 3.684 ms. Across two 17-fixture runs, its geometric mean time relative to the baseline was 1.004 and 0.999. The published runtime uses the baseline filesystem initialization. [Null inputs](default-filesystem-null-3169.json) · [Seed 2123](default-filesystem-short-2123.json) · [Seed 9721](default-filesystem-short-9721.json)
+
 ## Indexed arithmetic in `std.makeArray`
 
 Apply the patch after `sjsonnet-array-value-compare.patch`. For arrays of at least 64 elements, the evaluator can compute `std.floor((a * i + b) / d)` directly at the requested index. It matches the resolved standard-library builtin and checks that the numerator's integer operations are exact throughout the index range. The view caches forced elements and preserves the stack-limit check on their first evaluation. With expression profiling enabled, the ordinary callback path records each call. [Patch](sjsonnet-makearray-floor.patch)

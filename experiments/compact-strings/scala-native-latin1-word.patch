@@ -1,0 +1,88 @@
+diff --git a/javalib/src/main/scala/java/lang/String.scala b/javalib/src/main/scala/java/lang/String.scala
+--- a/javalib/src/main/scala/java/lang/String.scala
++++ b/javalib/src/main/scala/java/lang/String.scala
+@@ -14,7 +14,7 @@
+ import scala.annotation.{switch, tailrec}
+ 
+ import scalanative.libc.string.{memchr, memcmp}
+-import scalanative.runtime.{ByteArray, Intrinsics}
++import scalanative.runtime.{ByteArray, CharArray, Intrinsics}
+ import scalanative.unsafe._
+ import scalanative.unsigned._
+ 
+@@ -48,9 +48,7 @@
+ 
+   private def initChars(chars: Array[Char], start: Int, length: Int): Unit = {
+     if (length == 0) return
+-    var latin = 0
+-    while (latin < length && chars(start + latin) <= 0xff) latin += 1
+-    coder = if (latin == length) 0 else 1
++    coder = if (_String.isLatin1(chars, start, length)) 0 else 1
+     count = length
+     // Reading through chars below keeps the source array live across allocation.
+     value = _String.allocateBytes(length, coder)
+@@ -1741,6 +1739,33 @@
+     bytes(at + 1) = (ch >> 8).toByte
+   }
+ 
++  private def isLatin1(chars: Array[Char], start: Int, n: Int): scala.Boolean = {
++    val array = chars.asInstanceOf[CharArray]
++    var i = 0
++    if (n >= 16) {
++      // Peel up to three code units before naturally aligned word loads.
++      val address = Intrinsics.castRawPtrToLong(array.atRawUnsafe(start))
++      val prefix = ((-address & 7L) >>> 1).toInt
++      while (i < prefix) {
++        if (chars(start + i) > 0xff) return false
++        i += 1
++      }
++      val highBytes =
++        if (scalanative.runtime.Platform.littleEndian()) 0xff00ff00ff00ff00L
++        else 0x00ff00ff00ff00ffL
++      while (i <= n - 4) {
++        val word = Intrinsics.loadLong(array.atRawUnsafe(start + i))
++        if ((word & highBytes) != 0L) return false
++        i += 4
++      }
++    }
++    while (i < n) {
++      if (chars(start + i) > 0xff) return false
++      i += 1
++    }
++    true
++  }
++
+   private def isAscii(
+       bytes: Array[scala.Byte],
+       start: Int,
+diff --git a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
+--- a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
++++ b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
+@@ -40,6 +40,27 @@
+     assertEquals("\ud83d\ud83d\ude00\udc00", unpaired)
+     assertEquals(3, unpaired.codePointCount(0, 4))
+     assertEquals(unpaired, new String(unpaired.toCharArray()))
++  }
++
++  @Test def latin1ScanHandlesSlicedInputsAndWideCodeUnits(): Unit = {
++    for (start <- 1 to 8; length <- 13 to 24) {
++      val input = Array.fill[Char](start + length + 1)('\u00ff')
++      val end = start + length
++      input(start - 1) = '\u0100'
++      input(end) = '\udc00'
++      assertArrayEquals(
++        input.slice(start, end),
++        new String(input, start, length).toCharArray()
++      )
++      for (i <- start until end) {
++        input(i) = '\u0100'
++        assertArrayEquals(
++          input.slice(start, end),
++          new String(input, start, length).toCharArray()
++        )
++        input(i) = '\u00ff'
++      }
++    }
+   }
+ 
+   @Test def asciiCharsetsRespectByteRangesAndNonAsciiFallback(): Unit = {

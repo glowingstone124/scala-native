@@ -16,7 +16,9 @@ def fixtures(resources, realworld):
     vendor = realworld / "vendor"
     cases = {
         "kube-prometheus": ["-J", vendor, realworld / "entry-kube-prometheus.jsonnet"],
-        "graalvm-ci": ["-J", vendor / "graal", realworld / "entry-graalvm.jsonnet"],
+        # Expose the same std.thisFile paths to engines that resolve symlinks differently.
+        "graalvm-ci": ["-J", vendor / "github.com" / "oracle" / "graal",
+                      realworld / "entry-graalvm.jsonnet"],
     }
     # Preserve the order used by the recorded runs before adding the other files.
     for suite, names in (

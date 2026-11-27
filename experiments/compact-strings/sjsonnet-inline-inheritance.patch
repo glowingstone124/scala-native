@@ -1,0 +1,84 @@
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -2237,13 +2237,14 @@
+         assert(excludedKeys == null, "excludedKeys should be null when getSuper is null")
+         return new Val.Obj(
+           this.pos,
+-          this.getValue0,
++          if (static) getValue0 else value0,
+           false,
+           this.triggerAsserts,
+           lhs,
+-          null, // Inline cache handles ≤2 fields; overflow HashMap allocated lazily
+-          null,
+-          null
++          singleFieldKey = singleFieldKey,
++          singleFieldMember = singleFieldMember,
++          inlineFieldKeys = inlineFieldKeys,
++          inlineFieldMembers = inlineFieldMembers
+         )
+       }
+       if (ds != null) ds.addSuperChainWalks += 1
+@@ -2358,7 +2359,7 @@
+     private def gatherKeys(mapping: util.LinkedHashMap[String, java.lang.Boolean]): Unit = {
+       // Fast path: no super chain — just copy this object's keys directly
+       if (this.getSuper == null) {
+-        gatherKeysForSingle(this, null, mapping)
++        gatherKeysForSingle(this, mapping)
+         return
+       }
+ 
+@@ -2382,33 +2383,35 @@
+           val iter = s.excludedKeys.iterator()
+           while (iter.hasNext) mapping.remove(iter.next())
+         }
+-        gatherKeysForSingle(s, null, mapping)
++        gatherKeysForSingle(s, mapping)
+         i -= 1
+       }
+     }
+ 
+-    /** Gather keys from a single object into the mapping, filtering by exclusions. */
++    /** Add an object's own keys in declaration order, applying its visibility overrides. */
+     private def gatherKeysForSingle(
+         obj: Val.Obj,
+-        exclusionSet: java.util.Set[String],
+         mapping: util.LinkedHashMap[String, java.lang.Boolean]): Unit = {
++      def record(key: String, member: Obj.Member): Unit = member.visibility match {
++        case Visibility.Hidden => mapping.put(key, true)
++        case Visibility.Unhide => mapping.put(key, false)
++        case Visibility.Normal => mapping.putIfAbsent(key, false)
++      }
++
+       if (obj.static) {
+-        obj.allKeys
+-          .keySet()
+-          .forEach(key => {
+-            if (exclusionSet == null || !exclusionSet.contains(key)) {
+-              mapping.put(key, false)
+-            }
+-          })
++        obj.allKeys.keySet().forEach(key => mapping.put(key, false))
++      } else if (obj.singleFieldKey != null) {
++        record(obj.singleFieldKey, obj.singleFieldMember)
++      } else if (obj.inlineFieldKeys != null) {
++        val keys = obj.inlineFieldKeys
++        val members = obj.inlineFieldMembers
++        var i = 0
++        while (i < keys.length) {
++          record(keys(i), members(i))
++          i += 1
++        }
+       } else {
+-        obj.getValue0.forEach { (k, m) =>
+-          if (exclusionSet == null || !exclusionSet.contains(k)) {
+-            val vis = m.visibility
+-            if (!mapping.containsKey(k)) mapping.put(k, vis == Visibility.Hidden)
+-            else if (vis == Visibility.Hidden) mapping.put(k, true)
+-            else if (vis == Visibility.Unhide) mapping.put(k, false)
+-          }
+-        }
++        obj.getValue0.forEach((key, member) => record(key, member))
+       }
+     }
+ 
