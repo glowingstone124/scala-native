@@ -2,6 +2,23 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Array evaluation and entry-file reads
+
+`std.member` scans packed unsigned integers without boxing and checks compact ranges in constant time. It keeps the element evaluation order and short-circuiting behavior for general arrays. `std.sort` merges two concatenated compact ranges in linear time. Apply the [array patch](sjsonnet-array-ops.patch) after the four application patches through `sjsonnet-token-scan.patch`.
+
+The CLI reads a source file into a growable byte array and decodes it as UTF-8 once at EOF. Apply the [entry file patch](sjsonnet-entry-io.patch) after the array patch. The six patches reproduce the tested sjsonnet sources at `63734a0`.
+
+| Build | Cases ahead of jrsonnet | Geometric mean time / jrsonnet | member (ms) | bench.06 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Published parser with literal PGO | 16/33, 16/33 | 0.809, 0.813 | 5.261, 6.066 | 5.478, 5.606 |
+| Array evaluation | 17/33, 16/33 | 0.811, 0.814 | 5.188, 5.934 | 5.337, 5.448 |
+| Array evaluation and entry-file I/O | 17/33, 16/33 | 0.810, 0.812 | 5.234, 5.854 | 5.418, 5.448 |
+| jrsonnet 0.5.0-pre98 | | 1.000, 1.000 | 5.253, 5.708 | 5.133, 5.051 |
+
+Both runs use the same arm64 macOS host, literal PGO, the default Commix heap and 20 interleaved fresh processes per engine and fixture. The aggregates use the 33 fixtures with equivalent JSON values. The entry-file build led on `member` in one run and on kube-prometheus in both at 86.0–87.0 ms versus 88.4–89.1 ms. The large string template still took 7.8–7.9 ms versus 5.7–5.8 ms. [Seed 1241](array-entry-io-1241.json) · [Seed 5279](array-entry-io-5279.json)
+
+Scala 3.3.8 passed 688 JVM and 586 Native tests. The Native CLI checks covered UTF-8 across input-buffer boundaries, invalid UTF-8, directories, symlinks and stdin. The PGO binary passed 20 CLI parity cases and 300 repeated byte-for-byte stdout checks. [Output checks](engine-array-entry-io-pgo-verified.json)
+
 ## PGO with generated literal workloads
 
 Build the revised parser with `--deployment-workloads --literal-workloads` to add a 12,000-element integer table and a generated text report to the existing PGO training set. The original four small programs still determine the Darwin symbol order. All 35 timing fixtures were held out from training. [PGO build script](build-pgo.py)

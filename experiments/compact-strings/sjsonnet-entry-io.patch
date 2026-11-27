@@ -1,0 +1,85 @@
+diff --git a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+index 9595a090e2ad559e16ac88b2fae6fb8b175ac31e..5c941aa25226032674a8d204659914d5787ead05 100644
+--- a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
++++ b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+@@ -13,6 +13,7 @@ import java.io.{
+ }
+ import java.nio.charset.StandardCharsets
+ import java.nio.file.{InvalidPathException, NoSuchFileException}
++import java.util.Arrays
+ import scala.annotation.unused
+ import scala.util.Try
+ 
+@@ -623,6 +624,30 @@ object SjsonnetMainBase {
+     bindings.toMap
+   }
+ 
++  private def readEntrySource(path: os.Path): String = {
++    val input = os.read.inputStream(path)
++    try {
++      // Read directly into the buffer that will be decoded. Keeping the stream open
++      // through EOF also handles inputs whose lengths are unknown or change while read.
++      var bytes = new Array[Byte](8192)
++      var size = 0
++      var read = input.read(bytes)
++      while (read != -1) {
++        size += read
++        if (size == bytes.length) {
++          if (size == Int.MaxValue) {
++            if (input.read() != -1) throw new OutOfMemoryError("Input file is too large")
++            return new String(bytes, 0, size, StandardCharsets.UTF_8)
++          }
++          val capacity = math.min(size.toLong * 2, Int.MaxValue.toLong).toInt
++          bytes = Arrays.copyOf(bytes, capacity)
++        }
++        read = input.read(bytes, size, bytes.length - size)
++      }
++      new String(bytes, 0, size, StandardCharsets.UTF_8)
++    } finally input.close()
++  }
++
+   /**
+    * @return
+    *   Right(str) if there's some string that needs to be printed to stdout or --output-file,
+@@ -657,7 +682,7 @@ object SjsonnetMainBase {
+       else {
+         try {
+           val p = os.Path(file, wd)
+-          Right((os.read(p), OsPath(p, Some(file))))
++          Right((readEntrySource(p), OsPath(p, Some(file))))
+         } catch {
+           case _: NoSuchFileException =>
+             Left(s"Opening input file: $file: no such file or directory")
+diff --git a/sjsonnet/test/src-jvm/sjsonnet/MainTests.scala b/sjsonnet/test/src-jvm/sjsonnet/MainTests.scala
+index fd5e832095ccf20e3bb4c8bd891067012cecf4ca..f43d948c16ac417e475c6b22a067209c545ee050 100644
+--- a/sjsonnet/test/src-jvm/sjsonnet/MainTests.scala
++++ b/sjsonnet/test/src-jvm/sjsonnet/MainTests.scala
+@@ -3,6 +3,7 @@ package sjsonnet
+ import utest.*
+ 
+ import java.io.{ByteArrayOutputStream, File, PrintStream}
++import java.nio.charset.StandardCharsets.UTF_8
+ import java.util
+ 
+ object MainTests extends TestSuite {
+@@ -43,6 +44,20 @@ object MainTests extends TestSuite {
+       assert(util.Arrays.equals(fileBytes, stdoutBytes))
+     }
+ 
++    test("source file across read buffer boundaries") {
++      val path = os.temp(prefix = "sjsonnet-input", suffix = ".jsonnet")
++      try {
++        os.write.over(path, " " * 8188 + "true")
++        val (exactCode, exactOut, exactErr) = runMain(path)
++        assert(exactCode == 0, exactOut.trim == "true", exactErr.isEmpty)
++
++        val expected = "a" * 8190 + "😀" + "b" * 16384
++        os.write.over(path, ("'" + expected + "'").getBytes(UTF_8))
++        val (code, out, err) = runMain("--string", path)
++        assert(code == 0, out.stripLineEnd == expected, err.isEmpty)
++      } finally os.remove(path)
++    }
++
+     test("warnings") {
+       val source = testSuiteRoot / "db" / "unused_illegal_var.jsonnet"
+       val (res1, out1, err1) = runMain(source)

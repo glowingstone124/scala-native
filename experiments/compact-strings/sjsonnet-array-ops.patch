@@ -1,0 +1,173 @@
+diff --git a/sjsonnet/src/sjsonnet/Parser.scala b/sjsonnet/src/sjsonnet/Parser.scala
+index b54b9c6d98f5248c63ed90dde93eb2711dcc55fe..15cd654c9f431d180e09a3e201fa3bd9f980ba74 100644
+--- a/sjsonnet/src/sjsonnet/Parser.scala
++++ b/sjsonnet/src/sjsonnet/Parser.scala
+@@ -81,6 +81,21 @@ object Parser {
+       extends Val.PureIndexedArr(pos0, entries.length) {
+     protected def computeValue(index: Int): Val =
+       integerArrayElement(pos0.fileScope, entries(index))
++
++    override private[sjsonnet] def containsValue(target: Eval, ev: EvalScope): Boolean =
++      target.value match {
++        case num: Val.Num =>
++          val value = num.asDouble
++          val key = value.toLong
++          if (value != key.toDouble || key < 0 || key > UnsignedIntMask) return false
++          var i = 0
++          while (i < entries.length) {
++            if (entries(i).toInt == key.toInt) return true
++            i += 1
++          }
++          false
++        case _ => false
++      }
+   }
+ 
+ }
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+index 87d7330da5e2c7b93911780b710ced09e60f2c0c..9dc08da1a0251f396b810f837a56e3009cab0446 100644
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -778,14 +778,53 @@ object Val {
+       true
+     }
+ 
++    private[sjsonnet] def containsValue(target: Eval, ev: EvalScope): Boolean = {
++      val len = length
++      var i = 0
++      while (i < len) {
++        if (ev.equal(value(i), target.value)) return true
++        i += 1
++      }
++      false
++    }
++
+     /**
+      * If this array is known to be sorted in ascending numeric order (e.g. a forward range), return
+-     * it directly. If it is a reversed range, return the equivalent forward range in O(1). Returns
+-     * null if sort order is unknown and a full sort is needed.
++     * it directly. Reverse a descending range or merge two ranges without materializing the inputs.
++     * Returns null when a full sort is needed.
+      */
+     private[sjsonnet] def asSortedIfKnown(newPos: Position): Arr = this match {
+-      case _: RangeArr => if (_reversed) reversed(newPos) else this
+-      case _           => null
++      case range: RangeArr if range.isCompactRange =>
++        if (_reversed) reversed(newPos) else this
++      case _ if isConcatView =>
++        (_concatLeft, _concatRight) match {
++          case (left: RangeArr, right: RangeArr) if left.isCompactRange && right.isCompactRange =>
++            mergeSortedRanges(newPos, left, right)
++          case _ => null
++        }
++      case _ => null
++    }
++
++    private def mergeSortedRanges(newPos: Position, left: RangeArr, right: RangeArr): Arr = {
++      val leftLength = left.length
++      val rightLength = right.length
++      val result = new Array[Eval](leftLength + rightLength)
++      var leftValue = left.doubleAt(if (left._reversed) leftLength - 1 else 0)
++      var rightValue = right.doubleAt(if (right._reversed) rightLength - 1 else 0)
++      val leftEnd = leftValue + leftLength
++      val rightEnd = rightValue + rightLength
++      var i = 0
++      while (i < result.length) {
++        if (rightValue == rightEnd || (leftValue < leftEnd && leftValue <= rightValue)) {
++          result(i) = Val.cachedNum(newPos, leftValue)
++          leftValue += 1
++        } else {
++          result(i) = Val.cachedNum(newPos, rightValue)
++          rightValue += 1
++        }
++        i += 1
++      }
++      Arr(newPos, result)
+     }
+ 
+     /**
+@@ -1446,6 +1485,18 @@ object Val {
+     @inline private[sjsonnet] def doubleAt(i: Int): Double =
+       if (_reversed) (rangeFrom - i).toDouble else (rangeFrom + i).toDouble
+ 
++    override private[sjsonnet] def containsValue(target: Eval, ev: EvalScope): Boolean =
++      if (isCompactRange && _length > 0) {
++        target.value match {
++          case num: Val.Num =>
++            val value = num.asDouble
++            val start = doubleAt(0)
++            val end = doubleAt(_length - 1)
++            value >= math.min(start, end) && value <= math.max(start, end) && value == value.toInt
++          case _ => false
++        }
++      } else super.containsValue(target, ev)
++
+     override def value(i: Int): Val = {
+       if (isMaterialized || isConcatView) super.value(i)
+       else Val.cachedNum(pos, doubleAt(i))
+diff --git a/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala b/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
+index c7e944371e354ab80b1eba8f10403d01a47f26e4..ce27845446eb26e108620a3c7ae9601d25619371 100644
+--- a/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
++++ b/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
+@@ -576,15 +576,8 @@ object ArrayModule extends AbstractFunctionModule {
+                 Error.fail("second argument must be a string, got " + n.prettyName)
+             }
+             secondArg.nonEmpty && str.str.contains(secondArg)
+-          case a: Val.Arr =>
+-            var i = 0
+-            var found = false
+-            while (i < a.length && !found) {
+-              if (ev.equal(a.value(i), x.value)) found = true
+-              i += 1
+-            }
+-            found
+-          case arr =>
++          case a: Val.Arr => a.containsValue(x, ev)
++          case arr        =>
+             Error.fail(
+               "first argument must be an array or a string, got " + arr.prettyName
+             )
+diff --git a/sjsonnet/test/src/sjsonnet/Std0150FunctionsTests.scala b/sjsonnet/test/src/sjsonnet/Std0150FunctionsTests.scala
+index 5e7fc0f9a906dd0f6ecf2fac60b5eb1de3168144..d95f18153b7b8bd3d6f543e0d159f9e6247d9742 100644
+--- a/sjsonnet/test/src/sjsonnet/Std0150FunctionsTests.scala
++++ b/sjsonnet/test/src/sjsonnet/Std0150FunctionsTests.scala
+@@ -38,6 +38,15 @@ object Std0150FunctionsTests extends TestSuite {
+       eval("std.member([1, 2, 3], 4)") ==> ujson.False
+ 
+       eval("std.member([['f', 'o', 'o'], ['b', 'a', 'r']], ['f', 'o', 'o'])") ==> ujson.True
++      eval("""local a = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 4294967295];
++              std.member(a, 4294967295) && std.member(a, -0.0) &&
++              !std.member(a, 4294967296) && !std.member(a, -1) &&
++              !std.member(a, 8.5) && !std.member(a, "4")""") ==> ujson.True
++      eval("""local a = std.reverse(std.range(-2147483648, -2));
++              std.member(a, -2147483648) && std.member(a, -2.0) &&
++              !std.member(a, -2.5) && !std.member(a, 0)""") ==> ujson.True
++      eval("""!std.member([], error "empty array forced its target") &&
++              std.member([1, error "search continued past the match"], 1)""") ==> ujson.True
+     }
+     test("repeat") {
+       eval("std.repeat([], 0)") ==> ujson.Arr()
+diff --git a/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala b/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
+index 9e9c20763a1837dd25c256f114cc143d30ea859f..16bb0a92761b9c3d0c8f751d2611c030d34a749a 100644
+--- a/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
++++ b/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
+@@ -115,6 +115,19 @@ object StdWithKeyFTests extends TestSuite {
+       eval("std.sort(\"lskdhdfjblksgh\")")
+         .toString() ==> """["b","d","d","f","g","h","h","j","k","k","l","l","s","s"]"""
+     }
++    test("sort of concatenated ranges") {
++      eval("""local left = std.reverse(std.range(-150, 12));
++              local right = std.range(0, 180);
++              local expected = std.range(-150, -1) +
++                  std.makeArray(26, function(i) std.floor(i / 2)) + std.range(13, 180);
++              std.sort(left + right) == expected &&
++              std.sort(right + left, function(x) -x) == std.reverse(expected)
++              """) ==> ujson.True
++      eval("""local low = std.range(-2147483648, -2147483500);
++              local high = std.range(2147483500, 2147483647);
++              std.sort(std.reverse(high) + std.reverse(low)) == low + high
++              """) ==> ujson.True
++    }
+     test("stdUniqWithKeyF") {
+       eval("std.uniq([\"c\", \"c\", \"b\", \"b\", \"b\", \"a\", \"b\", \"a\"])")
+         .toString() ==> """["c","b","a","b","a"]"""
