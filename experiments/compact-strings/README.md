@@ -1,8 +1,20 @@
 # Compact Strings and sjsonnet
 
-On an Apple M3 Max, changing the Scala Native string representation lowered median peak RSS for `kube-prometheus` from 173.6 to 158.8 MiB against the UTF-8 reference build. Elapsed time varied by workload. In the first paired timing run the compact runtime beat jrsonnet on 10 of 33 comparable cases, and the rebuilt stock runtime won 9. Across these 33 cases the compact runtime took 1.007× the stock runtime's time by geometric mean.
-
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
+
+## Results after the Commix string-copy fix
+
+Commit `87c66f9c8` keeps the source `Array[Char]` reachable while allocating and filling the compact byte array. In the earlier tuned Commix build a repeated large string template intermittently contained zero characters. In this run all 300 sjsonnet outputs matched the reference, including 128 runs of that template and 40 of GraalVM CI. The 33 other cases ran four times each. The binary with the original linker settings also matched in all 142 checks. The focused native tests reported 129 passes and one ignored test. All 20 CLI checks matched stdout, stderr and exit status. [Tuned output checks](managed-copy-check.json) · [Original-link output checks](managed-copy-dynamic-check.json)
+
+The measured sjsonnet candidate combines the corrected runtime, Commix, the three sjsonnet startup changes and the Darwin link changes. This comparison used 20 samples per case and engine, seed 113, on the Apple M3 Max. The RSS run used five fresh processes per case and engine. The JSON key-reuse and PGO variants still have results from before the fix.
+
+| Build | Wins vs jrsonnet | Geometric mean time / jrsonnet | kube-prometheus time (ms) | kube-prometheus peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| sjsonnet UTF-8 reference | 10/33 | 1.183 | 163.913 | 172.5 |
+| sjsonnet with the corrected compact runtime | 12/33 | 1.012 | 159.637 | 156.8 |
+| jrsonnet | — | 1.000 | 89.230 | 123.7 |
+
+Across the 33 comparable cases the corrected build took 14.5% less time than the sjsonnet reference by geometric mean. On kube-prometheus it used 9.1% less peak memory. This comparison measures the combined runtime, application startup and link changes. [Timing samples](managed-copy-timing.json) · [RSS samples](managed-copy-rss.json)
 
 ## Original timing runs
 
