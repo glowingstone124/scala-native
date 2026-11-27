@@ -1,0 +1,703 @@
+diff --git a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+index 6bf885f..74f9f01 100644
+--- a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
++++ b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+@@ -149,10 +149,10 @@ object SjsonnetMainBase {
+         stderr.println(msg)
+     }
+ 
+-    val parser = mainargs.ParserForClass[Config]
+-    val name = s"Sjsonnet ${sjsonnet.Version.version}"
++    lazy val parser = mainargs.ParserForClass[Config]
++    def name = s"Sjsonnet ${sjsonnet.Version.version}"
+     val doc = "usage: sjsonnet  [sjsonnet-options] script-file"
+-    val envVarsDoc =
++    def envVarsDoc =
+       """
+         |Environment variables:
+         |  JSONNET_PATH is a colon (semicolon on Windows) separated list of directories
+@@ -161,13 +161,15 @@ object SjsonnetMainBase {
+         |    JSONNET_PATH=a:b sjsonnet -J c -J d
+         |    JSONNET_PATH=d:c:a:b sjsonnet
+         |    sjsonnet -J b -J a -J c -J d""".stripMargin
+-    val normalizedArgs = normalizeCliArgs(args)
+-    if (hasHelp(normalizedArgs.args)) {
++    val bareFile = args.length == 1 && args(0).nonEmpty && args(0).charAt(0) != '-'
++    val normalizedArgs =
++      if (bareFile) NormalizedArgs(args, None, false) else normalizeCliArgs(args)
++    if (!bareFile && hasHelp(normalizedArgs.args)) {
+       val helpText = parser.helpText(customName = name, customDoc = doc)
+       stdout.println(helpText + envVarsDoc)
+       return 0
+     }
+-    if (hasVersion(normalizedArgs.args)) {
++    if (!bareFile && hasVersion(normalizedArgs.args)) {
+       stdout.println(name)
+       return 0
+     }
+@@ -179,16 +181,19 @@ object SjsonnetMainBase {
+         if (normalizedArgs.extraArgsAfterDoubleDash) Left("ERROR: only one filename is allowed")
+         else Right(())
+       }
+-      config0 <- parser
+-        .constructEither(
+-          normalizedArgs.args.toIndexedSeq,
+-          allowRepeats = true,
+-          customName = name,
+-          customDoc = doc,
+-          autoPrintHelpAndExit = None
+-        )
+-        .left
+-        .map(_ + envVarsDoc)
++      config0 <-
++        if (bareFile) Right(Config(file = args(0)))
++        else
++          parser
++            .constructEither(
++              normalizedArgs.args.toIndexedSeq,
++              allowRepeats = true,
++              customName = name,
++              customDoc = doc,
++              autoPrintHelpAndExit = None
++            )
++            .left
++            .map(_ + envVarsDoc)
+       config1 = normalizedArgs.forcedFile.fold(config0)(f => config0.copy(file = f))
+       // --legacy-yaml-stream implies --yaml-stream.
+       config =
+diff --git a/sjsonnet/src-native/sjsonnet/NativeDigests.scala b/sjsonnet/src-native/sjsonnet/NativeDigests.scala
+new file mode 100644
+index 0000000..20a95d4
+--- /dev/null
++++ b/sjsonnet/src-native/sjsonnet/NativeDigests.scala
+@@ -0,0 +1,21 @@
++package sjsonnet
++
++import scala.scalanative.unsafe.*
++
++@link("crypto")
++@extern
++private[sjsonnet] object NativeDigests {
++  def EVP_md5(): Ptr[Byte] = extern
++  def EVP_sha1(): Ptr[Byte] = extern
++  def EVP_sha256(): Ptr[Byte] = extern
++  def EVP_sha512(): Ptr[Byte] = extern
++  def EVP_sha3_512(): Ptr[Byte] = extern
++
++  def EVP_Digest(
++      input: Ptr[Byte],
++      size: CSize,
++      output: Ptr[Byte],
++      outputSize: Ptr[CUnsignedInt],
++      algorithm: Ptr[Byte],
++      engine: Ptr[Byte]): CInt = extern
++}
+diff --git a/sjsonnet/src-native/sjsonnet/Platform.scala b/sjsonnet/src-native/sjsonnet/Platform.scala
+index 5f5f990..38f3b43 100644
+--- a/sjsonnet/src-native/sjsonnet/Platform.scala
++++ b/sjsonnet/src-native/sjsonnet/Platform.scala
+@@ -6,6 +6,8 @@ import java.util
+ import java.util.Base64
+ import java.util.zip.GZIPOutputStream
+ import scala.scalanative.regex.Pattern
++import scala.scalanative.unsafe.{Ptr, UnsafeRichArray}
++import scala.scalanative.unsigned.*
+ import scala.annotation.nowarn
+ import scala.collection.concurrent.TrieMap
+ import scala.collection.mutable
+@@ -82,16 +84,18 @@ object Platform {
+     throw new Exception("XZ not implemented in Scala Native")
+   }
+ 
+-  private val Yaml12OctalPattern = "[-+]?0o[0-7][0-7_]*".r
+-  private val YamlInvalidOctalDecimalPattern =
+-    "[-+]?0[0-9]*[89][0-9]*".r
+-  private val YamlNonFiniteInfPattern =
+-    "[-+]?[.](?:inf|Inf|INF)".r
+-  private val YamlNonFiniteNaNPattern =
+-    "[.](?:nan|NaN|NAN)".r
+-  private val YamlSignedNonFiniteNaNPattern =
+-    "[-+][.](?:nan|NaN|NAN)".r
+-
++  private object YamlPatterns {
++    val Yaml12OctalPattern = "[-+]?0o[0-7][0-7_]*".r
++    val YamlInvalidOctalDecimalPattern =
++      "[-+]?0[0-9]*[89][0-9]*".r
++    val YamlNonFiniteInfPattern =
++      "[-+]?[.](?:inf|Inf|INF)".r
++    val YamlNonFiniteNaNPattern =
++      "[.](?:nan|NaN|NAN)".r
++    val YamlSignedNonFiniteNaNPattern =
++      "[-+][.](?:nan|NaN|NAN)".r
++    val YamlDocStartPattern = "\\A\\s*---(?:[ \\t\\n\\r]|\\z)".r
++  }
+   private def regexMatches(pattern: scala.util.matching.Regex, value: String): Boolean =
+     pattern.pattern.matcher(value).matches()
+ 
+@@ -103,11 +107,11 @@ object Platform {
+   }
+ 
+   private def isYamlNonFiniteCoreForm(value: String): Boolean =
+-    regexMatches(YamlNonFiniteInfPattern, value) ||
+-    regexMatches(YamlNonFiniteNaNPattern, value)
++    regexMatches(YamlPatterns.YamlNonFiniteInfPattern, value) ||
++    regexMatches(YamlPatterns.YamlNonFiniteNaNPattern, value)
+ 
+   private def isSignedYamlNaN(value: String): Boolean =
+-    regexMatches(YamlSignedNonFiniteNaNPattern, value)
++    regexMatches(YamlPatterns.YamlSignedNonFiniteNaNPattern, value)
+ 
+   private def parseYamlDecimalLong(value: String): ujson.Num =
+     ujson.Num(java.lang.Long.parseLong(value).toDouble)
+@@ -132,7 +136,7 @@ object Platform {
+             v match {
+               case null | None => ujson.Null
+               case v: String
+-                  if sn.tag == Tag.str && regexMatches(Yaml12OctalPattern, v) &&
++                  if sn.tag == Tag.str && regexMatches(YamlPatterns.Yaml12OctalPattern, v) &&
+                   !isQuotedScalar(sn, input) =>
+                 val negative = v.charAt(0) == '-'
+                 val octalPart =
+@@ -140,7 +144,10 @@ object Platform {
+                 val result = java.lang.Long.parseLong(octalPart.replace("_", ""), 8)
+                 ujson.Num((if (negative) -result else result).toDouble)
+               case v: String
+-                  if sn.tag == Tag.str && regexMatches(YamlInvalidOctalDecimalPattern, v) &&
++                  if sn.tag == Tag.str && regexMatches(
++                    YamlPatterns.YamlInvalidOctalDecimalPattern,
++                    v
++                  ) &&
+                   !isQuotedScalar(sn, input) =>
+                 parseYamlDecimalLong(v)
+               case v: String =>
+@@ -412,8 +419,6 @@ object Platform {
+     // Shorthand handles are only accepted after scala-yaml has resolved the node as Tag.float.
+     token.endsWith("!float")
+ 
+-  private val YamlDocStartPattern = "\\A\\s*---(?:[ \\t\\n\\r]|\\z)".r
+-
+   def yamlToJson(s: String): ujson.Value = {
+     if (s.trim.isEmpty) return ujson.Null
+ 
+@@ -421,7 +426,7 @@ object Platform {
+     // since scala-yaml's parseManyYamls can't handle empty documents
+     // (DocumentStart immediately followed by DocumentEnd).
+     val preprocessed = addExplicitNullsForEmptyDocs(s)
+-    val hasExplicitDocStart = YamlDocStartPattern.findFirstIn(s).isDefined
++    val hasExplicitDocStart = YamlPatterns.YamlDocStartPattern.findFirstIn(s).isDefined
+ 
+     parseManyYamls(preprocessed) match {
+       case Right(documents) =>
+@@ -485,19 +490,27 @@ object Platform {
+     result.mkString("\n")
+   }
+ 
+-  private def computeHash(algorithm: String, s: String): String =
+-    Hex.encode(java.security.MessageDigest.getInstance(algorithm).digest(s.getBytes(UTF_8)))
++  private def computeHash(s: String, algorithm: Ptr[Byte], digestSize: Int): String = {
++    val input = s.getBytes(UTF_8)
++    val output = new Array[Byte](digestSize)
++    val data = if (input.length == 0) null else input.at(0)
++    if (
++      NativeDigests.EVP_Digest(data, input.length.toUSize, output.at(0), null, algorithm, null) != 1
++    )
++      throw new IllegalStateException("OpenSSL could not compute the message digest")
++    Hex.encode(output)
++  }
+ 
+-  def md5(s: String): String = computeHash("MD5", s)
++  def md5(s: String): String = computeHash(s, NativeDigests.EVP_md5(), 16)
+ 
+-  def sha1(s: String): String = computeHash("SHA-1", s)
++  def sha1(s: String): String = computeHash(s, NativeDigests.EVP_sha1(), 20)
+ 
+-  def sha256(s: String): String = computeHash("SHA-256", s)
++  def sha256(s: String): String = computeHash(s, NativeDigests.EVP_sha256(), 32)
+ 
+-  def sha512(s: String): String = computeHash("SHA-512", s)
++  def sha512(s: String): String = computeHash(s, NativeDigests.EVP_sha512(), 64)
+ 
+   // Same as go-jsonnet https://github.com/google/go-jsonnet/blob/2b4d7535f540f128e38830492e509a550eb86d57/builtins.go#L959
+-  def sha3(s: String): String = computeHash("SHA3-512", s)
++  def sha3(s: String): String = computeHash(s, NativeDigests.EVP_sha3_512(), 64)
+ 
+   def hashBytes(bytes: Array[Byte]): String =
+     scala.util.hashing.MurmurHash3.bytesHash(bytes).toHexString
+@@ -510,8 +523,8 @@ object Platform {
+       .toHexString
+   }
+ 
+-  private val regexCache = new util.concurrent.ConcurrentHashMap[String, Pattern]
+-  private val dashPattern = getPatternFromCache("-")
++  private lazy val regexCache = new util.concurrent.ConcurrentHashMap[String, Pattern]
++  private lazy val dashPattern = getPatternFromCache("-")
+ 
+   def getPatternFromCache(pat: String): Pattern =
+     regexCache.computeIfAbsent(pat, _ => Pattern.compile(pat))
+diff --git a/sjsonnet/src-native/sjsonnet/stdlib/PlatformBase64.scala b/sjsonnet/src-native/sjsonnet/stdlib/PlatformBase64.scala
+index aebeaf5..bd980f2 100644
+--- a/sjsonnet/src-native/sjsonnet/stdlib/PlatformBase64.scala
++++ b/sjsonnet/src-native/sjsonnet/stdlib/PlatformBase64.scala
+@@ -1,5 +1,6 @@
+ package sjsonnet.stdlib
+ 
++import java.nio.charset.StandardCharsets.{ISO_8859_1, US_ASCII, UTF_8}
+ import scala.annotation.nowarn
+ import scala.scalanative.unsafe._
+ import scala.scalanative.unsigned._
+@@ -89,64 +90,32 @@ object PlatformBase64 {
+     val maxOutLen = ((input.length.toLong + 2) / 3) * 4
+     if (maxOutLen > Int.MaxValue)
+       throw new IllegalArgumentException("Input too large for base64 encoding")
+-    val outSize = maxOutLen.toInt
+-    Zone.acquire { implicit z =>
+-      val outPtr = alloc[Byte]((outSize + 1).toUSize)
+-      val outLenPtr = alloc[CSize](1.toUSize)
+-      libbase64.base64_encode(input.at(0), input.length.toUSize, outPtr, outLenPtr, 0)
+-      val actualLen = (!outLenPtr).toInt
+-      val result = new Array[Byte](actualLen)
+-      memcpy(result.at(0), outPtr, actualLen.toUSize)
+-      new String(result, "US-ASCII")
+-    }
++    val result = new Array[Byte](maxOutLen.toInt)
++    val outLen = stackalloc[CSize]()
++    libbase64.base64_encode(input.at(0), input.length.toUSize, result.at(0), outLen, 0)
++    new String(result, 0, (!outLen).toInt, ISO_8859_1)
+   }
+ 
+   /**
+-   * Encode a `String` directly to base64 without materialising an intermediate `Array[Byte]` for
+-   * the input side. On Scala Native, `String.getBytes(UTF_8)` for an ASCII-only input still has to
+-   * walk every char checking for non-ASCII codepoints and then allocate a `Array[Byte]` of equal
+-   * length; for a 3.5 KB Lorem-ipsum-style input that's two full passes over the data before the
+-   * SIMD encoder even sees it.
+-   *
+-   * The `asciiSafe` flag is a hot-path contract: when `true` the caller (e.g. `std.base64` for a
+-   * [[sjsonnet.Val.AsciiSafeStr]] input) has already proven every char is in 0x20-0x7F, excluding
+-   * quote and backslash. We then write the input straight into the zone-allocated source buffer
+-   * with a single tight `char.toByte` loop, skipping both the UTF-8 codec and the heap
+-   * `Array[Byte]`. When `false`, we keep the original `getBytes(UTF_8)` slow path for correctness
+-   * on non-ASCII strings.
++   * Reuse the caller's ASCII guarantee to copy the low bytes directly. The encoder takes UTF-8
++   * bytes for all other inputs.
+    */
+   def encodeStringToString(input: String, asciiSafe: Boolean): String = {
+     if (input.isEmpty) return ""
+-    if (!asciiSafe) return encodeToString(input.getBytes(java.nio.charset.StandardCharsets.UTF_8))
++    if (!asciiSafe) return encodeToString(input.getBytes(UTF_8))
+ 
+     val len = input.length
+-    val maxOutLen = ((len.toLong + 2) / 3) * 4
+-    if (maxOutLen > Int.MaxValue)
+-      throw new IllegalArgumentException("Input too large for base64 encoding")
+-    val outSize = maxOutLen.toInt
+-
+-    // Use getBytes for faster ASCII char narrowing (single bulk copy vs per-char loop).
+-    // Pass the GC array pointer directly to the C encoder — no intermediate zone copy needed
+-    // since Scala Native's GC does not move objects during a foreign call.
+     val srcBytes = new Array[Byte](len)
+     @nowarn("cat=deprecation")
+     def copyBytes(): Unit = input.getBytes(0, len, srcBytes, 0)
+     copyBytes()
+ 
+-    Zone.acquire { implicit z =>
+-      val outPtr = alloc[Byte]((outSize + 1).toUSize)
+-      val outLenPtr = alloc[CSize](1.toUSize)
+-      libbase64.base64_encode(srcBytes.at(0), len.toUSize, outPtr, outLenPtr, 0)
+-      val actualLen = (!outLenPtr).toInt
+-      val result = new Array[Byte](actualLen)
+-      memcpy(result.at(0), outPtr, actualLen.toUSize)
+-      new String(result, "US-ASCII")
+-    }
++    encodeToString(srcBytes)
+   }
+ 
+   def decode(input: String): Array[Byte] = {
+     if (input.isEmpty) return Array.emptyByteArray
+-    val srcBytes = input.getBytes("US-ASCII")
++    val srcBytes = input.getBytes(US_ASCII)
+     val maxOutLen = ((srcBytes.length.toLong / 4) * 3) + 3
+     if (maxOutLen > Int.MaxValue)
+       throw new IllegalArgumentException("Input too large for base64 decoding")
+diff --git a/sjsonnet/src/sjsonnet/BaseByteRenderer.scala b/sjsonnet/src/sjsonnet/BaseByteRenderer.scala
+index cb5e1b6..62cd806 100644
+--- a/sjsonnet/src/sjsonnet/BaseByteRenderer.scala
++++ b/sjsonnet/src/sjsonnet/BaseByteRenderer.scala
+@@ -14,7 +14,7 @@ import upickle.core.{ArrVisitor, ObjVisitor, Visitor}
+  *
+  * String rendering uses a two-tier strategy:
+  *   - Short strings (< 128 chars): fused encode+check loop, zero allocation
+- *   - Long strings (>= 128 chars): char-level escape check, then UTF-8 bytes + SWAR bulk scan
++ *   - Long strings (>= 128 chars): direct ASCII copy or UTF-8 bytes + SWAR bulk scan
+  */
+ class BaseByteRenderer[T <: java.io.OutputStream](
+     out: T,
+@@ -276,8 +276,8 @@ class BaseByteRenderer[T <: java.io.OutputStream](
+   }
+ 
+   /**
+-   * SWAR-accelerated path for long strings. Escapable chars are detected before UTF-8 encoding;
+-   * clean non-ASCII strings then encode once and bulk-copy their bytes.
++   * SWAR-accelerated path for long strings. Encode once when escaping is needed so a multiline
++   * string can be copied in runs without making a new String and byte array for every line.
+    *
+    * Probes the string with a SWAR ASCII-safe scan first. When the string is clean printable ASCII
+    * (no escape chars, no non-ASCII), the entire UTF-8 encode pass (HeapCharBuffer.wrap +
+@@ -290,12 +290,14 @@ class BaseByteRenderer[T <: java.io.OutputStream](
+       renderAsciiSafeString(str)
+       return
+     }
+-    if (CharSWAR.hasEscapeChar(str)) {
++    val bytes = str.getBytes(java.nio.charset.StandardCharsets.UTF_8)
++    val bLen = bytes.length
++    // Non-ASCII UTF-8 code points take more bytes than UTF-16 code units. The byte scanner
++    // detects ASCII escapes. Scan multibyte strings as chars to preserve escaping of C1 controls.
++    if (bLen != str.length && CharSWAR.hasEscapeChar(str)) {
+       appendEscapedStringBytes(str, escapeUnicode = false)
+       return
+     }
+-    val bytes = str.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+-    val bLen = bytes.length
+     val firstEscape = CharSWAR.findFirstEscapeChar(bytes, 0, bLen)
+     if (firstEscape < 0) {
+       elemBuilder.ensureLength(bLen + 2)
+diff --git a/sjsonnet/src/sjsonnet/Expr.scala b/sjsonnet/src/sjsonnet/Expr.scala
+index 3deea49..12a5135 100644
+--- a/sjsonnet/src/sjsonnet/Expr.scala
++++ b/sjsonnet/src/sjsonnet/Expr.scala
+@@ -145,7 +145,7 @@ object Expr {
+   }
+ 
+   final case class Params(names: Array[String], defaultExprs: Array[Expr]) {
+-    val paramMap: Map[String, Int] = names.zipWithIndex.toMap
++    lazy val paramMap: Map[String, Int] = names.iterator.zipWithIndex.toMap
+     val requiredParamsCount: Int = {
+       var count = 0
+       var i = 0
+diff --git a/sjsonnet/src/sjsonnet/Importer.scala b/sjsonnet/src/sjsonnet/Importer.scala
+index f5a2257..e75d598 100644
+--- a/sjsonnet/src/sjsonnet/Importer.scala
++++ b/sjsonnet/src/sjsonnet/Importer.scala
+@@ -1,6 +1,7 @@
+ package sjsonnet
+ 
+ import fastparse.{IndexedParserInput, Parsed, ParserInput}
++import upickle.core.{ByteOps, WrapByteArrayCharSeq}
+ 
+ import java.io.{BufferedInputStream, File, FileInputStream, RandomAccessFile}
+ import java.nio.charset.StandardCharsets
+@@ -375,7 +376,11 @@ object CachedResolver {
+     try {
+       val visitor =
+         new JsonImportVisitor(fileScope, internedStrings, settings)
+-      Some((ujson.ByteArrayParser.transform(content.readRawBytes(), visitor), fileScope))
++      val bytes = content.readRawBytes()
++      val value =
++        if (bytes.length < 64 * 1024) ujson.ByteArrayParser.transform(bytes, visitor)
++        else new JsonImportByteParser(bytes).parse(visitor)
++      Some((value, fileScope))
+     } catch {
+       case _: ujson.ParsingFailedException | _: DuplicateJsonKey | _: InvalidJsonNumber |
+           _: JsonParseDepthExceeded | _: NumberFormatException =>
+@@ -383,6 +388,46 @@ object CachedResolver {
+     }
+   }
+ 
++  private final class JsonImportByteParser(bytes: Array[Byte]) extends ujson.ByteParser[Val] {
++    private val starts = new Array[Int](2048)
++    private val lengths = new Array[Int](starts.length)
++    private val strings = new Array[String](starts.length)
++
++    protected[this] def close(): Unit = ()
++    override def growBuffer(until: Int): Unit = ()
++
++    def readDataIntoBuffer(buffer: Array[Byte], bufferOffset: Int): (Array[Byte], Boolean, Int) =
++      if (buffer == null) (bytes, bytes.isEmpty, bytes.length) else (bytes, true, -1)
++
++    override def unsafeCharSeqForRange(start: Int, byteCount: Int): WrapByteArrayCharSeq =
++      new WrapByteArrayCharSeq(bytes, start, byteCount) {
++        override def toString: String = decode(start, byteCount)
++      }
++
++    // Reuse decoded tokens within one file. The slot hash only needs to distribute common keys
++    // and values. Compare all bytes on a hit so hash collisions and invalid UTF-8 are harmless.
++    private def decode(start: Int, length: Int): String = {
++      if (length == 0) return ""
++      if (length > 128) return ByteOps.newString(bytes, start, length)
++
++      val hash = (((length * 31 + bytes(start)) * 31 +
++      bytes(start + (length >>> 1))) * 31 + bytes(start + length - 1))
++      val slot = hash & (starts.length - 1)
++      if (lengths(slot) == length) {
++        val previous = starts(slot)
++        var i = 0
++        while (i < length && bytes(previous + i) == bytes(start + i)) i += 1
++        if (i == length) return strings(slot)
++      }
++
++      val decoded = ByteOps.newString(bytes, start, length)
++      starts(slot) = start
++      lengths(slot) = length
++      strings(slot) = decoded
++      decoded
++    }
++  }
++
+   private final class JsonImportVisitor(
+       fileScope: FileScope,
+       internedStrings: mutable.HashMap[String, String],
+@@ -390,6 +435,14 @@ object CachedResolver {
+       extends ujson.JsVisitor[Val, Val] { self =>
+     private val jsonPos = fileScope.noOffsetPos
+ 
++    // Consecutive objects in JSON arrays often repeat the same ordered keys.
++    // Keep the last validated shape per depth, local to this file's visitor.
++    private final class ObjectShape {
++      var keys: Array[String] = Array.empty[String]
++      var sortedOrder: Array[Int] = null
++    }
++    private val shapes = new mutable.ArrayBuffer[ObjectShape]
++
+     override def visitJsonableObject(length: Int, index: Int): upickle.core.ObjVisitor[Val, Val] =
+       visitObject(length, index)
+ 
+@@ -411,19 +464,38 @@ object CachedResolver {
+     def visitObject(length: Int, index: Int): upickle.core.ObjVisitor[Val, Val] = {
+       enterContainer()
+       val startPos = pos(index)
++      while (shapes.length < containerDepth) shapes += new ObjectShape
++      val shape = shapes(containerDepth - 1)
++      val previous = shape.keys
+       new upickle.core.ObjVisitor[Val, Val] {
+-        private val seen = new util.HashSet[String]()
+-        private val keys = new mutable.ArrayBuilder.ofRef[String]
++        private var seen: util.HashSet[String] = null
++        private var keys: mutable.ArrayBuilder.ofRef[String] = null
+         private val members = new mutable.ArrayBuilder.ofRef[Val.Obj.Member]
+-        if (length >= 0) keys.sizeHint(length)
+         if (length >= 0) members.sizeHint(length)
+         private var key: String = _
++        private var matched = 0
+         def subVisitor: upickle.core.Visitor[?, ?] = self
+         def visitKey(index: Int): upickle.core.StringVisitor.type = upickle.core.StringVisitor
+-        def visitKeyValue(s: Any): Unit = key = intern(s.toString)
++        def visitKeyValue(s: Any): Unit = key = s.toString
+         def visitValue(v: Val, index: Int): Unit = {
+-          if (!seen.add(key)) throw new DuplicateJsonKey
+-          keys += key
++          if (keys == null && matched < previous.length && key == previous(matched)) {
++            matched += 1
++          } else {
++            if (keys == null) {
++              seen = new util.HashSet[String]()
++              keys = new mutable.ArrayBuilder.ofRef[String]
++              if (length >= 0) keys.sizeHint(length)
++              var i = 0
++              while (i < matched) {
++                seen.add(previous(i))
++                keys += previous(i)
++                i += 1
++              }
++            }
++            key = intern(key)
++            if (!seen.add(key)) throw new DuplicateJsonKey
++            keys += key
++          }
+           // Imported JSON literals can be shared through ParseCache/Preloader across evaluators.
+           // Keep their inline object members immutable by disabling Val.Obj's lazy field cache.
+           members += new Val.Obj.ConstMember(
+@@ -434,7 +506,11 @@ object CachedResolver {
+           )
+         }
+         def visitEnd(index: Int): Val = {
+-          val keyArray = keys.result()
++          val reused = keys == null && matched == previous.length
++          val keyArray =
++            if (reused) previous
++            else if (keys == null) java.util.Arrays.copyOf(previous, matched)
++            else keys.result()
+           val memberArray = members.result()
+           leaveContainer()
+           val obj = new Val.Obj(
+@@ -451,8 +527,13 @@ object CachedResolver {
+             keyArray,
+             memberArray
+           )
+-          if (keyArray.length > 1)
+-            obj._sortedInlineOrder = Materializer.computeSortedInlineOrder(keyArray, memberArray)
++          if (!reused) {
++            shape.keys = keyArray
++            shape.sortedOrder =
++              if (keyArray.length > 1) Materializer.computeSortedInlineOrder(keyArray, memberArray)
++              else null
++          }
++          obj._sortedInlineOrder = shape.sortedOrder
+           obj._skipFieldCache = true
+           obj
+         }
+diff --git a/sjsonnet/src/sjsonnet/Parser.scala b/sjsonnet/src/sjsonnet/Parser.scala
+index bdb339d..88d0a5d 100644
+--- a/sjsonnet/src/sjsonnet/Parser.scala
++++ b/sjsonnet/src/sjsonnet/Parser.scala
+@@ -316,7 +316,10 @@ class Parser(
+       case '|' => maybeChompedTripleBarString
+       case _   => Fail.opaque("string literal")
+     }
+-  ).map(_.mkString)
++  ).map {
++    case Seq(part) => part
++    case parts     => parts.mkString
++  }
+ 
+   def maybeChompedTripleBarString[$: P]: P[Seq[String]] = tripleBarString.map {
+     case (true, lines) =>
+diff --git a/sjsonnet/src/sjsonnet/functions/FunctionBuilder.scala b/sjsonnet/src/sjsonnet/functions/FunctionBuilder.scala
+index b37b11b..daab409 100644
+--- a/sjsonnet/src/sjsonnet/functions/FunctionBuilder.scala
++++ b/sjsonnet/src/sjsonnet/functions/FunctionBuilder.scala
+@@ -16,11 +16,10 @@ trait FunctionBuilder {
+   def builtin(obj: Val.Builtin): (String, Val.Builtin) = (obj.functionName, obj)
+ 
+   def builtin[R: ReadWriter](name: String)(eval: (Position, EvalScope) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     (
+       name,
+       new Val.Builtin0(name) {
+-        override def qualifiedName: String = qn
++        override lazy val qualifiedName: String = builtinQualifiedName(name)
+         def evalRhs(ev: EvalScope, outerPos: Position): Val = {
+           // println("--- calling builtin: "+name)
+           implicitly[ReadWriter[R]].write(outerPos, eval(outerPos, ev))
+@@ -31,11 +30,10 @@ trait FunctionBuilder {
+ 
+   def builtin[R: ReadWriter, T1: ReadWriter](name: String, p1: String)(
+       eval: (Position, EvalScope, T1) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     (
+       name,
+       new Val.Builtin1(name, p1) {
+-        override def qualifiedName: String = qn
++        override lazy val qualifiedName: String = builtinQualifiedName(name)
+         def evalRhs(arg1: Eval, ev: EvalScope, outerPos: Position): Val = {
+           // println("--- calling builtin: "+name)
+           val v1: T1 = implicitly[ReadWriter[T1]].apply(arg1.value)
+@@ -47,11 +45,10 @@ trait FunctionBuilder {
+ 
+   def builtin[R: ReadWriter, T1: ReadWriter, T2: ReadWriter](name: String, p1: String, p2: String)(
+       eval: (Position, EvalScope, T1, T2) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     (
+       name,
+       new Val.Builtin2(name, p1, p2) {
+-        override def qualifiedName: String = qn
++        override lazy val qualifiedName: String = builtinQualifiedName(name)
+         def evalRhs(arg1: Eval, arg2: Eval, ev: EvalScope, outerPos: Position): Val = {
+           // println("--- calling builtin: "+name)
+           val v1: T1 = implicitly[ReadWriter[T1]].apply(arg1.value)
+@@ -67,11 +64,10 @@ trait FunctionBuilder {
+       p1: String,
+       p2: String,
+       p3: String)(eval: (Position, EvalScope, T1, T2, T3) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     (
+       name,
+       new Val.Builtin3(name, p1, p2, p3) {
+-        override def qualifiedName: String = qn
++        override lazy val qualifiedName: String = builtinQualifiedName(name)
+         def evalRhs(arg1: Eval, arg2: Eval, arg3: Eval, ev: EvalScope, outerPos: Position): Val = {
+           // println("--- calling builtin: "+name)
+           val v1: T1 = implicitly[ReadWriter[T1]].apply(arg1.value)
+@@ -89,11 +85,10 @@ trait FunctionBuilder {
+       p2: String,
+       p3: String,
+       p4: String)(eval: (Position, EvalScope, T1, T2, T3, T4) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     (
+       name,
+       new Val.Builtin4(name, p1, p2, p3, p4) {
+-        override def qualifiedName: String = qn
++        override lazy val qualifiedName: String = builtinQualifiedName(name)
+         def evalRhs(
+             arg1: Eval,
+             arg2: Eval,
+@@ -119,9 +114,8 @@ trait FunctionBuilder {
+    */
+   def builtinWithDefaults[R: ReadWriter](name: String, params: (String, Val.Literal)*)(
+       eval: (Array[Val], Position, EvalScope) => R): (String, Val.Func) = {
+-    val qn = builtinQualifiedName(name)
+     name -> new Val.Builtin(name, params.map(_._1).toArray, params.map(_._2).toArray) {
+-      override def qualifiedName: String = qn
++      override lazy val qualifiedName: String = builtinQualifiedName(name)
+       def evalRhs(args: Array[? <: Eval], ev: EvalScope, pos: Position): Val =
+         implicitly[ReadWriter[R]].write(pos, eval(args.map(_.value), pos, ev))
+     }
+diff --git a/sjsonnet/src/sjsonnet/stdlib/StdLibModule.scala b/sjsonnet/src/sjsonnet/stdlib/StdLibModule.scala
+index c0358d2..a773cc6 100644
+--- a/sjsonnet/src/sjsonnet/stdlib/StdLibModule.scala
++++ b/sjsonnet/src/sjsonnet/stdlib/StdLibModule.scala
+@@ -54,7 +54,7 @@ final class StdLibModule(
+ object StdLibModule {
+   // Combine all functions from all modules
+   private val allModuleFunctions: Map[String, Val.Func] = (
+-    ArrayModule.functions ++
++    ArrayModule.functions.iterator ++
+       StringModule.functions ++
+       ObjectModule.functions ++
+       MathModule.functions ++
+@@ -135,5 +135,5 @@ object StdLibModule {
+   /**
+    * The default standard library module instance
+    */
+-  val Default = new StdLibModule()
++  lazy val Default = new StdLibModule()
+ }
+diff --git a/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala b/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
+index 6cf67d9..9f39e1a 100644
+--- a/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
++++ b/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
+@@ -65,6 +65,20 @@ object JsonImportFastPathTests extends TestSuite {
+       assert(output.contains(":?:? Obj"))
+     }
+ 
++    test("large JSON imports distinguish colliding and escaped string tokens") {
++      val contents =
++        """[{"bXcYa":"bZcWa"},{"bZcWa":"bXcYa"},{"bXcYa":"bZcWa"},{"é":"水\u000a😀"}]""" +
++        (" " * (64 * 1024))
++      eval(Map("data.json" -> contents), """import "data.json"""") ==> Right(
++        ujson.Arr(
++          ujson.Obj("bXcYa" -> "bZcWa"),
++          ujson.Obj("bZcWa" -> "bXcYa"),
++          ujson.Obj("bXcYa" -> "bZcWa"),
++          ujson.Obj("é" -> "水\n😀")
++        )
++      )
++    }
++
+     test("strict json import sorted key caches are lazy and reusable") {
+       val fields = (0 until 20).map(i => s""""k${19 - i}":$i""").mkString("{", ",", "}")
+       val obj = interpreter(Map("data.json" -> fields), Settings.default)
+diff --git a/sjsonnet/test/src/sjsonnet/RendererTests.scala b/sjsonnet/test/src/sjsonnet/RendererTests.scala
+index 2187ed2..e812c33 100644
+--- a/sjsonnet/test/src/sjsonnet/RendererTests.scala
++++ b/sjsonnet/test/src/sjsonnet/RendererTests.scala
+@@ -67,6 +67,20 @@ object RendererTests extends TestSuite {
+       test("minValue") { render(Long.MinValue) ==> Long.MinValue.toString }
+     }
+ 
++    test("long byte strings preserve ASCII and C1 escapes") {
++      val prefix = "abcdefgh" * 20
++      def render(value: String): String = {
++        val out = new ByteArrayOutputStream
++        new ByteRenderer(out).visitString(value, -1)
++        new String(out.toByteArray, java.nio.charset.StandardCharsets.UTF_8)
++      }
++
++      render(prefix + "\n\t\u0000\u007f\"\\tail") ==>
++      ("\"" + prefix + "\\n\\t\\u0000\\u007f\\\"\\\\tail\"")
++      render(prefix + "\n\u0085é水😀tail") ==>
++      ("\"" + prefix + "\\n\\u0085é水😀tail\"")
++    }
++
+     test("writeLongDirectBoundaries") {
+       def renderChar(v: Long): String = {
+         val out = new StringBuilderWriter

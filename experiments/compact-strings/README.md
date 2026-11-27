@@ -2,6 +2,25 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Combined application and runtime changes
+
+The runtime scans compact bytes for ASCII a machine word at a time and uses the fast path for both UTF-8 and US-ASCII. The combined sjsonnet patch calls the existing OpenSSL dependency directly for five message digests, computes function metadata on demand, batches escapes in long rendered strings, reuses decoded tokens and ordered field layouts in JSON imports, and encodes Base64 into its output array. The native linker detected no reachable Java thread creation after the digest change and omitted support for Java threads in the CLI binary. Commix still uses its own GC threads. [Patch for sjsonnet at 63734a0](sjsonnet-combined.patch)
+
+The same Apple M3 Max ran each engine 20 times per case per seed. The values below are geometric means of the per-case median-time ratios to jrsonnet 0.5.0-pre98. The two fixtures with unequal JSON values between engines are present in the data and excluded from these aggregates.
+
+| Variant | Wins in both runs | Time / jrsonnet, two seeds |
+| --- | ---: | ---: |
+| Corrected compact runtime and earlier CLI changes | 12/33 | 1.003, 1.005 |
+| OpenSSL digest and lazy metadata changes with PGO | 15/33 | 0.839, 0.833 |
+| Combined | 15/33 | 0.873, 0.871 |
+| Combined with PGO | 15/33 | 0.830, 0.831 |
+
+Combined PGO reduced kube-prometheus from 155.4–158.4 ms to 94.2–94.3 ms against 87.2–87.9 ms on jrsonnet. The large string template dropped from 12.2–12.7 ms to 8.1–8.5 ms against 5.5–5.8 ms. [Combined timing seed 6733](combined-6733.json) · [Combined timing seed 9029](combined-9029.json) · [Digest and metadata timing seed 1567](engines-1567.json) · [Digest and metadata timing seed 5282](engines-5282.json)
+
+The Scala Native ASCII change passed 130 focused tests, with one ignored. The sjsonnet patch passed 681 JVM and 580 Native tests on Scala 3.3.8 with the normal Mill test entry points and the platform runtime dependencies. The test link used the host's arm64 OpenSSL archive. Both combined CLI binaries also passed 20 command-line parity cases, 30 independent digest vectors and 300 repeated byte-for-byte comparisons each using the experimental runtime. Run repeated GraalVM checks from the same working directory as their reference because the fixture observes the current path. [Combined output checks](engine-combined-verified.json) · [Combined PGO output checks](engine-combined-pgo-verified.json)
+
+Apply the combined patch to the pinned sjsonnet checkout and build with the compact runtime using release-full and full LTO. The non-PGO measurement uses the Darwin link with static libcrypto, dead stripping, and only `_main` exported. The PGO measurement uses the same link options with the profiles and symbol ordering created by the build script. The script trains on four small synthetic Jsonnet programs. [PGO build script](build-pgo.py)
+
 ## Results after the Commix string-copy fix
 
 Commit `87c66f9c8` keeps the source `Array[Char]` reachable while allocating and filling the compact byte array. In the earlier tuned Commix build a repeated large string template intermittently contained zero characters. In this run all 300 sjsonnet outputs matched the reference, including 128 runs of that template and 40 of GraalVM CI. The 33 other cases ran four times each. The binary with the original linker settings also matched in all 142 checks. The focused native tests reported 129 passes and one ignored test. All 20 CLI checks matched stdout, stderr and exit status. [Tuned output checks](managed-copy-check.json) · [Original-link output checks](managed-copy-dynamic-check.json)
