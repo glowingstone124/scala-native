@@ -2,6 +2,22 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Native CLI parsing and JSON imports
+
+The one-shot Native CLI uses `ParseCache.EmptyCache` and skips hashing the contents of each source file for the parse cache. The evaluator already memoizes imports by path within the invocation. Shared parse caches still key entries by path and content hash. Debug stats count and time actual parses. The JSON import visitor reuses its array and object buffers by nesting depth. Each parsed container owns its values, and objects with identical ordered keys can share immutable key and sort-order arrays. Apply the patch after `sjsonnet-combined.patch` and `sjsonnet-import-resolution.patch`. [Parsing patch](sjsonnet-parse-frames.patch)
+
+Both sjsonnet binaries use Commix, full LTO, and the extended PGO training workload. Each run uses the default heap and 20 interleaved fresh processes per fixture and executable. The aggregates cover the 33 fixtures with equivalent JSON values across engines.
+
+| Build | Wins vs jrsonnet | Geometric mean time / jrsonnet | kube-prometheus (ms) |
+| --- | ---: | ---: | ---: |
+| Import resolution with extended PGO | 15/33, 15/33 | 0.825, 0.829 | 94.174, 91.100 |
+| CLI parsing and JSON frame reuse with extended PGO | 16/33, 16/33 | 0.822, 0.824 | 91.166, 88.430 |
+| jrsonnet 0.5.0-pre98 | — | 1.000, 1.000 | 92.224, 89.710 |
+
+[Timing seed 9517](parse-cold-9517.json) · [Timing seed 6121](parse-cold-6121.json)
+
+On Scala 3.3.8, the patch passed 683 JVM and 582 Native tests through Mill. Each of the two CLI builds matched the sjsonnet reference byte for byte across 300 invocations. The PGO build also matched stdout, stderr, and exit status in 20 CLI parity cases. [Output checks](engine-parse-frames-verified.json) · [PGO output checks](engine-parse-frames-pgo-verified.json)
+
 ## Import resolution and deployment profiles
 
 The import patch parses each name once and checks candidate files in priority order. Regular imports stop at the first eligible file. Debug mode still reports the full candidate list. Apply this patch after `sjsonnet-combined.patch`. [Import resolution patch](sjsonnet-import-resolution.patch)

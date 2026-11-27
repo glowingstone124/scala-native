@@ -1,0 +1,360 @@
+diff --git a/sjsonnet/src-native/sjsonnet/SjsonnetMain.scala b/sjsonnet/src-native/sjsonnet/SjsonnetMain.scala
+index cb2deb5..e63c473 100644
+--- a/sjsonnet/src-native/sjsonnet/SjsonnetMain.scala
++++ b/sjsonnet/src-native/sjsonnet/SjsonnetMain.scala
+@@ -7,7 +7,8 @@ object SjsonnetMain {
+   def main(args: Array[String]): Unit = {
+     val exitCode = SjsonnetMainBase.main0(
+       args,
+-      new DefaultParseCache,
++      // This process evaluates one entry point. Evaluator already caches imports by path.
++      ParseCache.EmptyCache,
+       System.in,
+       System.out,
+       System.err,
+diff --git a/sjsonnet/src/sjsonnet/DebugStats.scala b/sjsonnet/src/sjsonnet/DebugStats.scala
+index ee57fdd..5b05f03 100644
+--- a/sjsonnet/src/sjsonnet/DebugStats.scala
++++ b/sjsonnet/src/sjsonnet/DebugStats.scala
+@@ -92,15 +92,21 @@ final class DebugStats {
+ final class CountingParseCache(delegate: ParseCache, stats: DebugStats) extends ParseCache {
+   override def getOrElseUpdate(
+       key: (Path, String),
+-      defaultValue: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] = {
+-    delegate.getOrElseUpdate(
+-      key, {
+-        stats.filesParsed += 1
+-        val t0 = System.nanoTime()
+-        val result = defaultValue
+-        stats.parseTimeNs += System.nanoTime() - t0
+-        result
+-      }
+-    )
++      defaultValue: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] =
++    delegate.getOrElseUpdate(key, timed(defaultValue))
++
++  override private[sjsonnet] def getOrElseParse(
++      path: Path,
++      content: ResolvedFile,
++      parse: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] =
++    delegate.getOrElseParse(path, content, timed(parse))
++
++  private def timed(
++      parse: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] = {
++    stats.filesParsed += 1
++    val t0 = System.nanoTime()
++    val result = parse
++    stats.parseTimeNs += System.nanoTime() - t0
++    result
+   }
+ }
+diff --git a/sjsonnet/src/sjsonnet/Importer.scala b/sjsonnet/src/sjsonnet/Importer.scala
+index e75d598..0c30969 100644
+--- a/sjsonnet/src/sjsonnet/Importer.scala
++++ b/sjsonnet/src/sjsonnet/Importer.scala
+@@ -303,8 +303,9 @@ class CachedResolver(
+ 
+   def parse(path: Path, content: ResolvedFile)(implicit
+       ev: EvalErrorScope): Either[Error, (Expr, FileScope)] = {
+-    parseCache.getOrElseUpdate(
+-      (path, content.contentHash()), {
++    parseCache.getOrElseParse(
++      path,
++      content, {
+         val parsed: Either[Error, (Expr, FileScope)] = content.preParsedAst match {
+           case Some(pre) => Right(pre)
+           case None      =>
+@@ -435,108 +436,121 @@ object CachedResolver {
+       extends ujson.JsVisitor[Val, Val] { self =>
+     private val jsonPos = fileScope.noOffsetPos
+ 
+-    // Consecutive objects in JSON arrays often repeat the same ordered keys.
+-    // Keep the last validated shape per depth, local to this file's visitor.
+-    private final class ObjectShape {
+-      var keys: Array[String] = Array.empty[String]
+-      var sortedOrder: Array[Int] = null
+-    }
+-    private val shapes = new mutable.ArrayBuffer[ObjectShape]
++    // The parser closes each child before it resumes its parent visitor. Reuse frames at the
++    // same depth and copy their contents into the values returned by visitEnd.
++    private val arrayFrames = new mutable.ArrayBuffer[ArrayFrame]
++    private val objectFrames = new mutable.ArrayBuffer[ObjectFrame]
+ 
+     override def visitJsonableObject(length: Int, index: Int): upickle.core.ObjVisitor[Val, Val] =
+       visitObject(length, index)
+ 
+     def visitArray(length: Int, index: Int): upickle.core.ArrVisitor[Val, Val] = {
+       enterContainer()
+-      val startPos = pos(index)
+-      new upickle.core.ArrVisitor[Val, Val] {
+-        private val values = new mutable.ArrayBuilder.ofRef[Eval]
+-        if (length >= 0) values.sizeHint(length)
+-        def subVisitor: upickle.core.Visitor[?, ?] = self
+-        def visitValue(v: Val, index: Int): Unit = values += v
+-        def visitEnd(index: Int): Val = {
+-          leaveContainer()
+-          Val.Arr(startPos, values.result())
+-        }
++      while (arrayFrames.length < containerDepth) arrayFrames += new ArrayFrame
++      val frame = arrayFrames(containerDepth - 1)
++      if (length >= 0) frame.reserve(length)
++      frame
++    }
++
++    private final class ArrayFrame extends upickle.core.ArrVisitor[Val, Val] {
++      private val values = new util.ArrayList[Eval]
++      def reserve(length: Int): Unit = values.ensureCapacity(length)
++      def subVisitor: upickle.core.Visitor[?, ?] = self
++      def visitValue(v: Val, index: Int): Unit = {
++        values.add(v)
++      }
++      def visitEnd(index: Int): Val = {
++        val result = values.toArray(new Array[Eval](values.size()))
++        values.clear()
++        leaveContainer()
++        Val.Arr(jsonPos, result)
+       }
+     }
+ 
+     def visitObject(length: Int, index: Int): upickle.core.ObjVisitor[Val, Val] = {
+       enterContainer()
+-      val startPos = pos(index)
+-      while (shapes.length < containerDepth) shapes += new ObjectShape
+-      val shape = shapes(containerDepth - 1)
+-      val previous = shape.keys
+-      new upickle.core.ObjVisitor[Val, Val] {
+-        private var seen: util.HashSet[String] = null
+-        private var keys: mutable.ArrayBuilder.ofRef[String] = null
+-        private val members = new mutable.ArrayBuilder.ofRef[Val.Obj.Member]
+-        if (length >= 0) members.sizeHint(length)
+-        private var key: String = _
+-        private var matched = 0
+-        def subVisitor: upickle.core.Visitor[?, ?] = self
+-        def visitKey(index: Int): upickle.core.StringVisitor.type = upickle.core.StringVisitor
+-        def visitKeyValue(s: Any): Unit = key = s.toString
+-        def visitValue(v: Val, index: Int): Unit = {
+-          if (keys == null && matched < previous.length && key == previous(matched)) {
+-            matched += 1
+-          } else {
+-            if (keys == null) {
+-              seen = new util.HashSet[String]()
+-              keys = new mutable.ArrayBuilder.ofRef[String]
+-              if (length >= 0) keys.sizeHint(length)
+-              var i = 0
+-              while (i < matched) {
+-                seen.add(previous(i))
+-                keys += previous(i)
+-                i += 1
+-              }
++      while (objectFrames.length < containerDepth) objectFrames += new ObjectFrame
++      val frame = objectFrames(containerDepth - 1)
++      frame.start(length)
++      frame
++    }
++
++    private final class ObjectFrame extends upickle.core.ObjVisitor[Val, Val] {
++      // Consecutive objects at this depth often repeat the same ordered keys.
++      private var previous: Array[String] = Array.empty[String]
++      private var sortedOrder: Array[Int] = null
++      private var seen: util.HashSet[String] = null
++      private var keys: mutable.ArrayBuilder.ofRef[String] = null
++      private val members = new util.ArrayList[Val.Obj.Member]
++      private var key: String = _
++      private var matched = 0
++      private var length = -1
++
++      def start(size: Int): Unit = {
++        length = size
++        if (size >= 0) members.ensureCapacity(size)
++      }
++      def subVisitor: upickle.core.Visitor[?, ?] = self
++      def visitKey(index: Int): upickle.core.StringVisitor.type = upickle.core.StringVisitor
++      def visitKeyValue(s: Any): Unit = key = s.toString
++      def visitValue(v: Val, index: Int): Unit = {
++        if (keys == null && matched < previous.length && key == previous(matched)) {
++          matched += 1
++        } else {
++          if (keys == null) {
++            seen = new util.HashSet[String]()
++            keys = new mutable.ArrayBuilder.ofRef[String]
++            if (length >= 0) keys.sizeHint(length)
++            var i = 0
++            while (i < matched) {
++              seen.add(previous(i))
++              keys += previous(i)
++              i += 1
+             }
+-            key = intern(key)
+-            if (!seen.add(key)) throw new DuplicateJsonKey
+-            keys += key
+           }
+-          // Imported JSON literals can be shared through ParseCache/Preloader across evaluators.
+-          // Keep their inline object members immutable by disabling Val.Obj's lazy field cache.
+-          members += new Val.Obj.ConstMember(
+-            false,
+-            Expr.Member.Visibility.Normal,
+-            v,
+-            cached2 = false
+-          )
++          key = intern(key)
++          if (!seen.add(key)) throw new DuplicateJsonKey
++          keys += key
+         }
+-        def visitEnd(index: Int): Val = {
+-          val reused = keys == null && matched == previous.length
+-          val keyArray =
+-            if (reused) previous
+-            else if (keys == null) java.util.Arrays.copyOf(previous, matched)
+-            else keys.result()
+-          val memberArray = members.result()
+-          leaveContainer()
+-          val obj = new Val.Obj(
+-            startPos,
+-            null,
+-            static = false,
+-            null,
+-            null,
+-            null,
+-            null,
+-            null,
+-            null,
+-            null,
+-            keyArray,
+-            memberArray
+-          )
+-          if (!reused) {
+-            shape.keys = keyArray
+-            shape.sortedOrder =
+-              if (keyArray.length > 1) Materializer.computeSortedInlineOrder(keyArray, memberArray)
+-              else null
+-          }
+-          obj._sortedInlineOrder = shape.sortedOrder
+-          obj._skipFieldCache = true
+-          obj
++        // Imported JSON literals can be shared through ParseCache/Preloader across evaluators.
++        // Keep their inline object members immutable by disabling Val.Obj's lazy field cache.
++        members.add(
++          new Val.Obj.ConstMember(false, Expr.Member.Visibility.Normal, v, cached2 = false)
++        )
++      }
++
++      def visitEnd(index: Int): Val = {
++        val memberArray = members.toArray(new Array[Val.Obj.Member](members.size()))
++        members.clear()
++        if (keys != null || matched != previous.length) {
++          previous = if (keys == null) java.util.Arrays.copyOf(previous, matched) else keys.result()
++          sortedOrder =
++            if (previous.length > 1) Materializer.computeSortedInlineOrder(previous, memberArray)
++            else null
+         }
++        keys = null
++        seen = null
++        key = null
++        matched = 0
++        leaveContainer()
++
++        val obj = new Val.Obj(
++          jsonPos,
++          null,
++          static = false,
++          null,
++          null,
++          null,
++          null,
++          null,
++          null,
++          null,
++          previous,
++          memberArray
++        )
++        obj._sortedInlineOrder = sortedOrder
++        obj._skipFieldCache = true
++        obj
+       }
+     }
+ 
+diff --git a/sjsonnet/src/sjsonnet/ParseCache.scala b/sjsonnet/src/sjsonnet/ParseCache.scala
+index a2f7042..5e7e59e 100644
+--- a/sjsonnet/src/sjsonnet/ParseCache.scala
++++ b/sjsonnet/src/sjsonnet/ParseCache.scala
+@@ -7,6 +7,12 @@ trait ParseCache {
+   def getOrElseUpdate(
+       key: (Path, String),
+       defaultValue: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)]
++
++  private[sjsonnet] def getOrElseParse(
++      path: Path,
++      content: ResolvedFile,
++      parse: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] =
++    getOrElseUpdate((path, content.contentHash()), parse)
+ }
+ 
+ object ParseCache {
+@@ -21,6 +27,12 @@ object ParseCache {
+         defaultValue: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] = {
+       defaultValue
+     }
++
++    override private[sjsonnet] def getOrElseParse(
++        path: Path,
++        content: ResolvedFile,
++        parse: => Either[Error, (Expr, FileScope)]): Either[Error, (Expr, FileScope)] =
++      parse
+   }
+ }
+ 
+diff --git a/sjsonnet/test/src/sjsonnet/ImporterTests.scala b/sjsonnet/test/src/sjsonnet/ImporterTests.scala
+index 2c02174..849cb6b 100644
+--- a/sjsonnet/test/src/sjsonnet/ImporterTests.scala
++++ b/sjsonnet/test/src/sjsonnet/ImporterTests.scala
+@@ -1,5 +1,6 @@
+ package sjsonnet
+ 
++import fastparse.ParserInput
+ import utest._
+ 
+ object ImporterTests extends TestSuite {
+@@ -34,6 +35,22 @@ object ImporterTests extends TestSuite {
+       readCalls ==> 1
+     }
+ 
++    test("an empty parse cache skips the content hash with debug stats enabled") {
++      val file = new ResolvedFile {
++        def getParserInput(): ParserInput = StaticResolvedFile("42").getParserInput()
++        def readString(): String = "42"
++        def readRawBytes(): Array[Byte] = StaticResolvedFile("42").readRawBytes()
++        def contentHash(): String = throw new IllegalStateException("unexpected hash")
++      }
++      val path = DummyPath("value.libsonnet")
++      val stats = new DebugStats
++      val cache = new CountingParseCache(ParseCache.EmptyCache, stats)
++      val interp = new Interpreter(Map.empty, Map.empty, path, Importer.empty, cache)
++      val result = interp.resolver.parse(path, file)(interp.evaluator)
++      assert(result.exists(_._1.asInstanceOf[Val].asDouble == 42))
++      stats.filesParsed ==> 1L
++    }
++
+     test("StaticBinaryResolvedFile protects cached bytes") {
+       val original = Array[Byte](1, 2, 3)
+       val file = StaticBinaryResolvedFile(original)
+diff --git a/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala b/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
+index 9f39e1a..dfd983c 100644
+--- a/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
++++ b/sjsonnet/test/src/sjsonnet/JsonImportFastPathTests.scala
+@@ -52,6 +52,16 @@ object JsonImportFastPathTests extends TestSuite {
+       )
+     }
+ 
++    test("sibling JSON containers keep independent values when parser frames are reused") {
++      val contents =
++        """[{"b":[1,2],"a":{"z":3}},{"b":[],"a":{"z":4}},{"b":[5]},{"c":[[],[6]]}]"""
++      val files = Map("siblings.json" -> contents)
++      val expected = ujson.read(contents)
++      eval(files, """import "siblings.json"""") ==> Right(expected)
++      eval(files, """import "siblings.json"""", Settings.default.copy(preserveOrder = true)) ==>
++        Right(expected)
++    }
++
+     test("profiler handles strict json imports without source offsets") {
+       val interp = interpreter(Map("data.json" -> """{"a":1}"""), Settings.default)
+       val profiler = new Profiler(ProfileOutputFormat.Text, DummyPath("root"))
