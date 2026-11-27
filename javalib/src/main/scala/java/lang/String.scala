@@ -110,11 +110,9 @@ final class _String()
     this()
     if (start >= 0 && length >= 0 && start <= data.length - length &&
         ((encoding eq StandardCharsets.ISO_8859_1) ||
-        ((encoding eq StandardCharsets.UTF_8) && _String.isAscii(
-          data,
-          start,
-          length
-        )))) {
+        (((encoding eq StandardCharsets.UTF_8) ||
+          (encoding eq StandardCharsets.US_ASCII)) &&
+        _String.isAscii(data, start, length)))) {
       value = Arrays.copyOfRange(data, start, start + length)
       count = length
     } else {
@@ -445,11 +443,9 @@ final class _String()
 
   def getBytes(encoding: Charset): Array[scala.Byte] = {
     if (coder == 0 && ((encoding eq StandardCharsets.ISO_8859_1) ||
-        ((encoding eq StandardCharsets.UTF_8) && _String.isAscii(
-          value,
-          offset,
-          count
-        )))) {
+        (((encoding eq StandardCharsets.UTF_8) ||
+          (encoding eq StandardCharsets.US_ASCII)) &&
+        _String.isAscii(value, offset, count)))) {
       Arrays.copyOfRange(value, offset, offset + count)
     } else {
       val buffer = encoding.encode(CharBuffer.wrap(toCharArray()))
@@ -1753,8 +1749,25 @@ object _String {
     if (n == 0) return true
     val src = bytes.at(start)
     var i = 0
-    while (i < n && src(i) >= 0) i += 1
-    i == n
+    if (n >= 16) {
+      // Peel bytes to a naturally aligned address before the machine-word loads.
+      val prefix = (-src.toLong & 7L).toInt
+      while (i < prefix) {
+        if (src(i) < 0) return false
+        i += 1
+      }
+      val array = bytes.asInstanceOf[ByteArray]
+      while (i <= n - 8) {
+        val word = Intrinsics.loadLong(array.atRawUnsafe(start + i))
+        if ((word & 0x8080808080808080L) != 0L) return false
+        i += 8
+      }
+    }
+    while (i < n) {
+      if (src(i) < 0) return false
+      i += 1
+    }
+    true
   }
 
   final def CASE_INSENSITIVE_ORDER: Comparator[_String] =

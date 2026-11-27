@@ -42,6 +42,41 @@ class StringTest {
     assertEquals(unpaired, new String(unpaired.toCharArray()))
   }
 
+  @Test def asciiCharsetsRespectByteRangesAndNonAsciiFallback(): Unit = {
+    val text = "0123456789abcdefABCDEFGHIJKLMNOP"
+    val prefixed = ("é" + text + "é").getBytes(StandardCharsets.ISO_8859_1)
+    for (offset <- 0 until 8; length <- 12 to 24) {
+      val start = offset + 1
+      val expected = text.substring(offset, offset + length)
+      assertEquals(
+        expected,
+        new String(prefixed, start, length, StandardCharsets.US_ASCII)
+      )
+      assertEquals(
+        expected,
+        new String(prefixed, start, length, StandardCharsets.UTF_8)
+      )
+      assertArrayEquals(
+        expected.getBytes(StandardCharsets.UTF_8),
+        ("é" + text + "é")
+          .substring(start, start + length)
+          .getBytes(StandardCharsets.US_ASCII)
+      )
+    }
+    for (index <- prefixed.indices) {
+      val input = Array.fill[scala.Byte](prefixed.length)('a'.toByte)
+      input(index) = 0x80.toByte
+      val replaced =
+        ("a" * index) + "\ufffd" + ("a" * (input.length - index - 1))
+      assertEquals(replaced, new String(input, StandardCharsets.US_ASCII))
+      assertEquals(replaced, new String(input, StandardCharsets.UTF_8))
+    }
+    assertArrayEquals(
+      ("?" + text + "?").getBytes(StandardCharsets.UTF_8),
+      ("é" + text + "é").getBytes(StandardCharsets.US_ASCII)
+    )
+  }
+
   @Test def stringArrayByteIntIntStringWithNullEncoding(): Unit = {
     assertThrows(
       classOf[java.lang.NullPointerException],
