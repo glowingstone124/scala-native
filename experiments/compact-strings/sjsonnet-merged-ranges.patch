@@ -1,0 +1,109 @@
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+index 9dc08da..53f4a2d 100644
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -806,25 +806,11 @@ object Val {
+     }
+
+     private def mergeSortedRanges(newPos: Position, left: RangeArr, right: RangeArr): Arr = {
+-      val leftLength = left.length
+-      val rightLength = right.length
+-      val result = new Array[Eval](leftLength + rightLength)
+-      var leftValue = left.doubleAt(if (left._reversed) leftLength - 1 else 0)
+-      var rightValue = right.doubleAt(if (right._reversed) rightLength - 1 else 0)
+-      val leftEnd = leftValue + leftLength
+-      val rightEnd = rightValue + rightLength
+-      var i = 0
+-      while (i < result.length) {
+-        if (rightValue == rightEnd || (leftValue < leftEnd && leftValue <= rightValue)) {
+-          result(i) = Val.cachedNum(newPos, leftValue)
+-          leftValue += 1
+-        } else {
+-          result(i) = Val.cachedNum(newPos, rightValue)
+-          rightValue += 1
+-        }
+-        i += 1
+-      }
+-      Arr(newPos, result)
++      val leftStart = left.doubleAt(if (left._reversed) left.length - 1 else 0)
++      val rightStart = right.doubleAt(if (right._reversed) right.length - 1 else 0)
++      if (leftStart <= rightStart)
++        new MergedRangesArr(newPos, leftStart, left.length, rightStart, right.length)
++      else new MergedRangesArr(newPos, rightStart, right.length, leftStart, left.length)
+     }
+
+     /**
+@@ -966,7 +952,7 @@ object Val {
+       val result = new Array[Eval](len)
+       var i = 0
+       while (i < len) {
+-        result(i) = new LazyArrayElement(this, i)
++        result(i) = eval(i)
+         i += 1
+       }
+       result
+@@ -976,7 +962,7 @@ object Val {
+       val len = _length
+       var i = 0
+       while (i < len) {
+-        out += new LazyArrayElement(this, i)
++        out += eval(i)
+         i += 1
+       }
+     }
+@@ -985,7 +971,7 @@ object Val {
+       val len = _length
+       var i = 0
+       while (i < len) {
+-        dest(offset + i) = new LazyArrayElement(this, i)
++        dest(offset + i) = eval(i)
+         i += 1
+       }
+       offset + len
+@@ -995,6 +981,29 @@ object Val {
+       new ReversedPureIndexedArr(newPos, this)
+   }
+
++  /** A sorted merge has a prefix, two of each overlapping value, and a suffix. */
++  private final class MergedRangesArr(
++      pos0: Position,
++      firstStart: Double,
++      firstLength: Int,
++      secondStart: Double,
++      secondLength: Int)
++      extends PureIndexedArr(pos0, firstLength + secondLength) {
++    private val prefixLength = math.min(firstLength.toDouble, secondStart - firstStart).toInt
++    private val overlapLength = math.min(firstLength - prefixLength, secondLength)
++    private val suffixIndex = prefixLength + overlapLength * 2
++
++    protected def computeValue(i: Int): Val = {
++      val number =
++        if (i < prefixLength) firstStart + i
++        else if (i < suffixIndex) secondStart + (i - prefixLength) / 2
++        else secondStart + overlapLength + (i - suffixIndex)
++      Val.cachedNum(pos, number)
++    }
++
++    override def eval(i: Int): Eval = value(i)
++  }
++
+   /**
+    * Reversed view over a PureIndexedArr.
+    *
+diff --git a/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala b/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
+index 16bb0a9..cf720ef 100644
+--- a/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
++++ b/sjsonnet/test/src/sjsonnet/StdWithKeyFTests.scala
+@@ -127,6 +127,12 @@ object StdWithKeyFTests extends TestSuite {
+               local high = std.range(2147483500, 2147483647);
+               std.sort(std.reverse(high) + std.reverse(low)) == low + high
+               """) ==> ujson.True
++      eval("""local sorted = std.sort(std.range(-500, 500) + std.range(-10, 10));
++              std.length(sorted) == 1022 &&
++              [ sorted[i] for i in [0, 489, 490, 491, 530, 531, 532, 1021] ] ==
++                  [-500, -11, -10, -10, 10, 10, 11, 500] &&
++              std.reverse(sorted)[0:3] == [500, 499, 498]
++              """) ==> ujson.True
+     }
+     test("stdUniqWithKeyF") {
+       eval("std.uniq([\"c\", \"c\", \"b\", \"b\", \"b\", \"a\", \"b\", \"a\"])")

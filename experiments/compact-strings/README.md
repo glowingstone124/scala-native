@@ -2,6 +2,22 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Lazy sorting of two integer ranges
+
+Apply [the range sort patch](sjsonnet-merged-ranges.patch) after `sjsonnet-entry-io.patch`. For two compact ranges, `std.sort` computes the length of the prefix, the overlap containing two of each value, and the suffix. Constructing the sorted view and reading an index each take constant time. Rendering the full array still visits every element.
+
+| Workload | Linear merge | Sorted view | jrsonnet 0.5.0-pre98 |
+| --- | ---: | ---: | ---: |
+| Index queries on two ranges of 200,000 elements | 10.523 ms / 21.86 MiB | 5.115 ms / 5.22 MiB | 17.342 ms / 14.03 MiB |
+| Index queries on two ranges of 1,000,000 elements | 27.422 ms / 88.50 MiB | 4.947 ms / 5.22 MiB | 75.575 ms / 50.66 MiB |
+| Full JSON output of 32,768 elements | 6.002 ms / 7.39 MiB | 6.088 ms / 7.17 MiB | 6.060 ms / 4.34 MiB |
+
+These are medians of 20 interleaved CLI runs and five separate peak RSS samples per engine and fixture. The data contains the Jsonnet source for each case. [Range scaling data](merged-ranges-scaling-2717.json)
+
+Across the existing 33 equivalent-output fixtures, the published linear merge won 16 and 17 cases in two runs. The sorted view won 16 each time. Geometric mean elapsed-time ratios to jrsonnet were 0.819 and 0.813 for the linear merge and 0.820 and 0.816 for the sorted view. Both used literal PGO and Commix. [Seed 1097](merged-ranges-1097.json) · [Seed 9629](merged-ranges-9629.json)
+
+The patch passed 688 JVM and 586 Native tests on Scala 3.3.8 and 384 generated range comparisons against Python sorting. The PGO executable passed 300 repeated byte-for-byte stdout checks and 20 CLI parity cases. [Output checks](engine-array-merged-ranges-pgo-verified.json)
+
 ## Array evaluation and entry-file reads
 
 `std.member` scans packed unsigned integers without boxing and checks compact ranges in constant time. It keeps the element evaluation order and short-circuiting behavior for general arrays. `std.sort` merges two concatenated compact ranges in linear time. Apply the [array patch](sjsonnet-array-ops.patch) after the four application patches through `sjsonnet-token-scan.patch`.
