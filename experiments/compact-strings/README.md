@@ -2,6 +2,21 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Decimal literals, integer arrays and quoted strings
+
+The parser scans unsigned decimal literals of up to 18 digits directly. An array of unsigned 32-bit literals can skip per-element expression parsing. Starting at 16 elements, each entry stores its source offset and value in one `Long` and constructs a number when read. Shorter arrays use the ordinary flat representation. Plain single- and double-quoted strings bypass the escape parser. The existing grammar handles mixed arrays, comments, numeric suffixes, escapes and diagnostic traces. Apply this patch after `sjsonnet-combined.patch`, `sjsonnet-import-resolution.patch` and `sjsonnet-parse-frames.patch`. [Parser patch](sjsonnet-token-scan.patch)
+
+| Build | Cases ahead of jrsonnet | Geometric mean relative to jrsonnet | member (ms) | kube-prometheus (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| CLI parsing and JSON frame reuse | 16/33, 16/33 | 0.806, 0.820 | 6.070, 5.185 | 83.440, 84.413 |
+| Direct integer array construction | 15/33, 15/33 | 0.801, 0.811 | 5.088, 4.354 | 87.185, 85.965 |
+| Revised parser | 16/33, 16/33 | 0.801, 0.806 | 5.160, 4.321 | 85.099, 82.836 |
+| jrsonnet 0.5.0-pre98 | | 1.000, 1.000 | 4.982, 4.175 | 86.820, 85.953 |
+
+Each seed measures 20 interleaved fresh processes per engine and fixture on the same arm64 macOS host, using the compact runtime, default Commix heap and extended PGO for sjsonnet. The aggregates use the 33 fixtures with equivalent JSON values. The revised parser reduced the median `member` time by 15.0% and 16.7% versus the preceding published build. The large string template took 8.027 and 6.893 ms, up from 7.649 and 6.681 ms. [Seed 2843](token-scan-2843.json) · [Seed 9919](token-scan-9919.json)
+
+The patch stack reproduces the tested sjsonnet sources at `63734a0`. Scala 3.3.8 passed 686 JVM tests and 585 Native tests. The regular and PGO CLIs each passed 300 byte-for-byte reference checks, 20 CLI parity cases and 423 generated array and parser depth comparisons. [Output checks](engine-token-scan-verified.json) · [PGO output checks](engine-token-scan-pgo-verified.json)
+
 ## Native CLI parsing and JSON imports
 
 The one-shot Native CLI uses `ParseCache.EmptyCache` and skips hashing the contents of each source file for the parse cache. The evaluator already memoizes imports by path within the invocation. Shared parse caches still key entries by path and content hash. Debug stats count and time actual parses. The JSON import visitor reuses its array and object buffers by nesting depth. Each parsed container owns its values, and objects with identical ordered keys can share immutable key and sort-order arrays. Apply the patch after `sjsonnet-combined.patch` and `sjsonnet-import-resolution.patch`. [Parsing patch](sjsonnet-parse-frames.patch)

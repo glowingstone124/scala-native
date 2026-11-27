@@ -1,0 +1,283 @@
+diff --git a/sjsonnet/src/sjsonnet/Parser.scala b/sjsonnet/src/sjsonnet/Parser.scala
+index 88d0a5d..b54b9c6 100644
+--- a/sjsonnet/src/sjsonnet/Parser.scala
++++ b/sjsonnet/src/sjsonnet/Parser.scala
+@@ -69,6 +69,20 @@ object Parser {
+   private val emptyLazyArray = new Array[Eval](0)
+   private val isSpaceOrTab: Char => Boolean = c => c == ' ' || c == '\t'
+ 
++  private final val UnsignedIntMask = 0xffffffffL
++  private final val MinPackedArrayLength = 16
++
++  private def integerArrayElement(fileScope: FileScope, entry: Long): Val.Num = {
++    val offset = (entry >>> 32).toInt
++    Val.Num(new Position(fileScope, offset), (entry & UnsignedIntMask).toDouble)
++  }
++
++  private final class IntegerLiteralArray(pos0: Position, entries: Array[Long])
++      extends Val.PureIndexedArr(pos0, entries.length) {
++    protected def computeValue(index: Int): Val =
++      integerArrayElement(pos0.fileScope, entries(index))
++  }
++
+ }
+ 
+ class Parser(
+@@ -162,7 +176,43 @@ class Parser(
+     value.toDouble
+   }
+ 
+-  def number[$: P]: P[Val.Num] = P(
++  def number[$: P]: P[Val.Num] = {
++    val ctx = P.current
++    ctx.input match {
++      case indexed: IndexedParserInput if !ctx.verboseFailures =>
++        val start = ctx.index
++        val value = scanUnsignedInteger(indexed.data, start, ctx)
++        if (value >= 0) {
++          return ctx.freshSuccess(Val.Num(new Position(fileScope, start), value.toDouble))
++        }
++      case _ =>
++    }
++    // Keep the original grammar for fractions, exponents, separators and diagnostic traces.
++    numberWithSuffix
++  }
++
++  // Eighteen decimal digits always fit in a Long. Update the cursor only on success.
++  private def scanUnsignedInteger(data: String, start: Int, ctx: P[?]): Long = {
++    val limit = start + math.min(data.length - start, 18)
++    var end = start
++    var value = 0L
++    var next = if (end < data.length) data.charAt(end) else '\u0000'
++    while (end < limit && next >= '0' && next <= '9') {
++      value = value * 10L + (next - '0')
++      end += 1
++      next = if (end < data.length) data.charAt(end) else '\u0000'
++    }
++    val hasLeadingZero = end - start > 1 && data.charAt(start) == '0'
++    val hasSuffix = (next >= '0' && next <= '9') ||
++      next == '.' || next == 'e' || next == 'E' || next == '_'
++    if (end == start || hasLeadingZero || hasSuffix) -1L
++    else {
++      ctx.index = end
++      value
++    }
++  }
++
++  private def numberWithSuffix[$: P]: P[Val.Num] = P(
+     Pos ~~ (
+       digitsWithSeparator ~~
+       ("." ~ digitsWithSeparator).? ~~
+@@ -291,11 +341,38 @@ class Parser(
+       case _ => throw new IllegalArgumentException("Compiler exhaustiveness check pleaser")
+     }
+ 
+-  def doubleString[$: P]: P[Seq[String]] =
+-    P((CharsWhile(x => x != '"' && x != '\\').! | escape).repX ~~ "\"")
++  private def plainQuotedString[$: P](quote: Char): P[Seq[String]] = {
++    val ctx = P.current
++    ctx.input match {
++      case indexed: IndexedParserInput if !ctx.verboseFailures =>
++        val data = indexed.data
++        val start = ctx.index
++        val length = data.length
++        var end = start
++        while (end < length) {
++          val next = data.charAt(end)
++          if (next == quote) {
++            return ctx.freshSuccess(Seq(data.substring(start, end)), end + 1)
++          }
++          if (next == '\\') return null
++          end += 1
++        }
++      case _ =>
++    }
++    null
++  }
+ 
+-  def singleString[$: P]: P[Seq[String]] =
+-    P((CharsWhile(x => x != '\'' && x != '\\').! | escape).repX ~~ "'")
++  def doubleString[$: P]: P[Seq[String]] = {
++    val plain = plainQuotedString('"')
++    if (plain ne null) plain
++    else P((CharsWhile(x => x != '"' && x != '\\').! | escape).repX ~~ "\"")
++  }
++
++  def singleString[$: P]: P[Seq[String]] = {
++    val plain = plainQuotedString('\'')
++    if (plain ne null) plain
++    else P((CharsWhile(x => x != '\'' && x != '\\').! | escape).repX ~~ "'")
++  }
+ 
+   def literalDoubleString[$: P]: P[Seq[String]] =
+     P((CharsWhile(_ != '"').! | "\"\"".!.map(_ => "\"")).repX ~~ "\"")
+@@ -525,6 +602,82 @@ class Parser(
+     P(&("]").map(_ => Val.Arr(pos, emptyLazyArray)) | arrBody(pos, currentDepth + 1))
+   }
+ 
++  private def arrayExpr[$: P](pos: Position, currentDepth: Int): P[Expr] = {
++    val ctx = P.current
++    ctx.input match {
++      // arrBody calls expr two levels below arr for each element.
++      case indexed: IndexedParserInput
++          if !ctx.verboseFailures && currentDepth + 2 <= settings.maxParserRecursionDepth =>
++        val entries = scanIntegerArray(indexed.data, ctx)
++        if (entries ne null) {
++          val array =
++            if (entries.length >= MinPackedArrayLength) new IntegerLiteralArray(pos, entries)
++            else {
++              val values = new Array[Eval](entries.length)
++              var i = 0
++              while (i < entries.length) {
++                values(i) = integerArrayElement(fileScope, entries(i))
++                i += 1
++              }
++              Val.Arr(pos, values)
++            }
++          return ctx.freshSuccess(array)
++        }
++      case _ =>
++    }
++    P(Pass ~ arr(pos, currentDepth) ~ "]")
++  }
++
++  private def skipArrayWhitespace(data: String, start: Int): Int = {
++    var index = start
++    while (index < data.length) {
++      (data.charAt(index): @switch) match {
++        case ' ' | '\r' | '\n' | '\t' => index += 1
++        case _                        => return index
++      }
++    }
++    index
++  }
++
++  // Store each source offset above its unsigned 32-bit integer value. The general parser
++  // handles larger literals, comments and other expressions.
++  private def scanIntegerArray(data: String, ctx: P[?]): Array[Long] = {
++    val length = data.length
++    var start = skipArrayWhitespace(data, ctx.index)
++    if (start == length || data.charAt(start) < '0' || data.charAt(start) > '9') return null
++
++    val entries = new mutable.ArrayBuilder.ofLong
++    while (start < length) {
++      val first = data.charAt(start)
++      if (first < '0' || first > '9') return null
++      var value = (first - '0').toLong
++      var end = start + 1
++      var next = if (end < length) data.charAt(end) else '\u0000'
++      while (next >= '0' && next <= '9') {
++        value = value * 10L + (next - '0')
++        if (value > UnsignedIntMask) return null
++        end += 1
++        next = if (end < length) data.charAt(end) else '\u0000'
++      }
++      if (first == '0' && end - start > 1) return null
++
++      if (next != ',' && next != ']') {
++        end = skipArrayWhitespace(data, end)
++        if (end == length) return null
++        next = data.charAt(end)
++        if (next != ',' && next != ']') return null
++      }
++      entries += ((start.toLong << 32) | value)
++      if (next == ',') end = skipArrayWhitespace(data, end + 1)
++      if (end < length && data.charAt(end) == ']') {
++        ctx.index = end + 1
++        return entries.result()
++      }
++      start = end
++    }
++    null
++  }
++
+   def compSuffix[$: P]: P[Left[(Expr.ForSpec, Seq[Expr.CompSpec]), Nothing]] = compSuffix(0)
+ 
+   def compSuffix[$: P](currentDepth: Int): P[Left[(Expr.ForSpec, Seq[Expr.CompSpec]), Nothing]] = {
+@@ -794,7 +947,7 @@ class Parser(
+           (c: @switch) match {
+             case '{'                   => Pass ~ objinside(pos, currentDepth + 1) ~ "}"
+             case '+' | '-' | '~' | '!' => Pass ~ unaryOpExpr(pos, c, currentDepth + 1)
+-            case '['                   => Pass ~ arr(pos, currentDepth + 1) ~ "]"
++            case '['                   => arrayExpr(pos, currentDepth + 1)
+             case '('                   => Pass ~ expr(currentDepth + 1) ~ ")"
+             case '\"'                  => doubleString.map(constructString(pos, _))
+             case '\''                  => singleString.map(constructString(pos, _))
+diff --git a/sjsonnet/test/src/sjsonnet/ParserTests.scala b/sjsonnet/test/src/sjsonnet/ParserTests.scala
+index 39aa4f4..3886f02 100644
+--- a/sjsonnet/test/src/sjsonnet/ParserTests.scala
++++ b/sjsonnet/test/src/sjsonnet/ParserTests.scala
+@@ -7,10 +7,11 @@ import fastparse.Parsed
+ import Val.{Num, True}
+ import sjsonnet.Expr.FieldName.Fixed
+ object ParserTests extends TestSuite {
+-  def parse(s: String): Expr = fastparse
++  def parse(s: String, verboseFailures: Boolean = false): Expr = fastparse
+     .parse(
+       s,
+-      new Parser(null, mutable.HashMap.empty, mutable.HashMap.empty).document(_)
++      new Parser(null, mutable.HashMap.empty, mutable.HashMap.empty).document(_),
++      verboseFailures = verboseFailures
+     )
+     .get
+     .value
+@@ -130,6 +131,59 @@ object ParserTests extends TestSuite {
+       parse("_123") ==> Id(pos(0), "_123")
+     }
+ 
++    test("decimal integer scanning preserves offsets and the long-literal boundary") {
++      parse("123456789012345678+1234567890123456789") ==>
++      BinaryOp(
++        pos(18),
++        Num(pos(0), 123456789012345678d),
++        BinaryOp.OP_+,
++        Num(pos(19), 1234567890123456789d)
++      )
++      parse("0.5") ==> Num(pos(0), 0.5)
++      parseErr("00")
++    }
++
++    test("integer arrays match the general parser") {
++      Seq(
++        "[0]",
++        "[ 0,\t17,\r\n4294967295, ]",
++        "[0, 4294967296, 123456789012345678]",
++        (0 until 32).mkString("[", ",", ", 4294967295, ]"),
++        "[1, /* comment */ 2, # comment\n 3]",
++        "[1, 2, 0.5, 4_000, 5e2, 1234567890123456789]"
++      ).foreach { source =>
++        val actual = parse(source).asInstanceOf[Val.Arr]
++        val expected = parse(source, verboseFailures = true).asInstanceOf[Val.Arr]
++        actual.pos ==> expected.pos
++        actual.length ==> expected.length
++        (0 until actual.length).foreach(i => actual.value(i) ==> expected.value(i))
++      }
++      assert(parse("[1, -2, 3 + 4]").isInstanceOf[Expr.Arr])
++      assert(parse("[1, for x in [3]]").isInstanceOf[Expr.Comp])
++      Seq("[1,,]", "[1, 02]", "[1, 2", "[1, 2e]").foreach { source =>
++        val parser = new Parser(null, mutable.HashMap.empty, mutable.HashMap.empty)
++        val fast = fastparse.parse(source, parser.document(_)).asInstanceOf[Parsed.Failure]
++        val traced = fastparse
++          .parse(source, parser.document(_), verboseFailures = true)
++          .asInstanceOf[Parsed.Failure]
++        fast.index ==> traced.index
++      }
++    }
++
++    test("quoted string scanning matches the general parser") {
++      Seq(
++        "\"\"",
++        "'café'",
++        "\"🎵 中文\"",
++        "\"line one\nline two\"",
++        "'single\\' quote'",
++        "\"one\\ntwo\"",
++        "{ 'quote\"': \"slash\\\\\" }"
++      ).foreach { source =>
++        parse(source).toString ==> parse(source, verboseFailures = true).toString
++      }
++    }
++
+     test("underscore digit separators") {
+       // Valid cases from go-jsonnet TestNumberSeparators
+       // {"123_456", "", Tokens{{kind: tokenNumber, data: "123456"}}}
