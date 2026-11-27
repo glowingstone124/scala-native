@@ -1,0 +1,182 @@
+diff --git a/sjsonnet/src/sjsonnet/ByteRenderer.scala b/sjsonnet/src/sjsonnet/ByteRenderer.scala
+--- a/sjsonnet/src/sjsonnet/ByteRenderer.scala
++++ b/sjsonnet/src/sjsonnet/ByteRenderer.scala
+@@ -532,6 +532,17 @@
+       matDepth: Int,
+       ctx: Materializer.MaterializeContext)(implicit evaluator: EvalScope): Unit = {
+     val len = xs.length
++    if (len >= 16) {
++      xs.constantEval match {
++        case s: Val.Str if s.str.length <= ByteRenderer.MaxRepeatedStringLength =>
++          materializeRepeatedScalar(s, len, matDepth, ctx)
++          return
++        case v: Val.Literal if v.valTag >= Val.TAG_NUM && v.valTag <= Val.TAG_NULL =>
++          materializeRepeatedScalar(v, len, matDepth, ctx)
++          return
++        case _ =>
++      }
++    }
+ 
+     // Fast paths for compact numeric arrays: emit numbers directly without per-element dispatch.
+     xs match {
+@@ -583,6 +594,53 @@
+     }
+   }
+ 
++  private def materializeRepeatedScalar(
++      value: Val.Literal,
++      count: Int,
++      matDepth: Int,
++      ctx: Materializer.MaterializeContext)(implicit evaluator: EvalScope): Unit = {
++    openArrBracket()
++    markNonEmpty()
++    flushBuffer()
++    val valueStart = elemBuilder.length
++    value match {
++      case s: Val.AsciiSafeStr => renderAsciiSafeString(s.str)
++      case s: Val.Str          => renderQuotedString(s.str)
++      case scalar              => materializeChild(scalar, matDepth, ctx)
++    }
++    val patternStart = elemBuilder.length
++    val valueSize = patternStart - valueStart
++    commaBuffered = true
++    flushBuffer()
++    val separatorSize = elemBuilder.length - patternStart
++    val patternSize = separatorSize + valueSize
++    val copies =
++      math.min(count - 1, math.max(1, ByteRenderer.RepeatedValueBatchBytes / patternSize))
++    val batchSize = copies * patternSize
++    elemBuilder.ensureLength(batchSize - separatorSize)
++    val bytes = elemBuilder.arr
++    System.arraycopy(bytes, valueStart, bytes, patternStart + separatorSize, valueSize)
++
++    // Double the populated region until it contains a full batch.
++    var written = patternSize
++    while (written < batchSize) {
++      val next = math.min(written, batchSize - written)
++      System.arraycopy(bytes, patternStart, bytes, patternStart + written, next)
++      written += next
++    }
++    elemBuilder.length = patternStart + batchSize
++    var remaining = count - 1 - copies
++    if (remaining > 0) {
++      elemBuilder.writeOutToIfLongerThan(out, 0)
++      while (remaining >= copies) {
++        out.write(bytes, patternStart, batchSize)
++        remaining -= copies
++      }
++      if (remaining > 0) out.write(bytes, patternStart, remaining * patternSize)
++    }
++    closeArrBracket()
++  }
++
+   /** Open an array bracket and initialize depth/empty state. */
+   @inline private def openArrBracket(): Unit = {
+     elemBuilder.append('[')
+@@ -606,6 +664,8 @@
+ }
+ 
+ object ByteRenderer {
++  private final val MaxRepeatedStringLength = 16384
++  private final val RepeatedValueBatchBytes = 32768
+   private final val StringValueCacheWarmupValues = 4
+   private final val StringValueCacheMinLength = 256
+   private final val StringValueCacheMaxLength = 16384
+diff --git a/sjsonnet/src/sjsonnet/Evaluator.scala b/sjsonnet/src/sjsonnet/Evaluator.scala
+--- a/sjsonnet/src/sjsonnet/Evaluator.scala
++++ b/sjsonnet/src/sjsonnet/Evaluator.scala
+@@ -351,14 +351,22 @@
+   def visitComp(e: Comp)(implicit scope: ValScope): Val = {
+     if (e.rest.length == 0) {
+       return visitExpr(e.first.cond)(scope) match {
+-        case source: Val.RangeArr if source.isCompactRange =>
+-          if (debugStats != null) debugStats.arrayCompIterations += source.length
+-          val pureBody = compilePureCompBody(e.value, scope.length, -1)
+-          if (pureBody != null) new PureSingleRangeCompArr(e.pos, source, pureBody)
+-          else new SingleForCompArr(e.pos, source, scope, e.value)
+         case source: Val.Arr =>
+-          if (debugStats != null) debugStats.arrayCompIterations += source.length
+-          new SingleForCompArr(e.pos, source, scope, e.value)
++          val size = source.length
++          if (debugStats != null) debugStats.arrayCompIterations += size
++          e.value match {
++            case v: Val.Literal if v.valTag <= Val.TAG_NULL =>
++              Val.Arr.constantView(e.pos, size, v)
++            case body =>
++              source match {
++                case range: Val.RangeArr if range.isCompactRange =>
++                  val pureBody = compilePureCompBody(body, scope.length, -1)
++                  if (pureBody != null) new PureSingleRangeCompArr(e.pos, range, pureBody)
++                  else new SingleForCompArr(e.pos, source, scope, body)
++                case _ =>
++                  new SingleForCompArr(e.pos, source, scope, body)
++              }
++          }
+         case r =>
+           Error.fail(
+             "In comprehension, can only iterate over array, not " + r.prettyName,
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -1767,6 +1767,10 @@
+         java.util.Arrays.fill(result.asInstanceOf[Array[AnyRef]], elem.asInstanceOf[AnyRef])
+         Arr(pos, result)
+       } else new ConstArr(pos, size, elem)
++
++    private[sjsonnet] def constantView(pos: Position, size: Int, elem: Literal): Arr =
++      if (size == 0) Arr(pos, EMPTY_EVAL_ARRAY)
++      else new ConstArr(pos, size, elem)
+ 
+     def repeated(pos: Position, source: Arr, count: Int): Arr =
+       if (count == 0 || source.length == 0) Arr(pos, EMPTY_EVAL_ARRAY)
+diff --git a/sjsonnet/test/src/sjsonnet/RendererTests.scala b/sjsonnet/test/src/sjsonnet/RendererTests.scala
+--- a/sjsonnet/test/src/sjsonnet/RendererTests.scala
++++ b/sjsonnet/test/src/sjsonnet/RendererTests.scala
+@@ -206,7 +206,7 @@
+       assert(out.size() < 15000)
+     }
+ 
+-    def renderByte(expr: String): String = {
++    def renderByte(expr: String, indent: Int = -1): String = {
+       val interpreter = new Interpreter(
+         Map(),
+         Map(),
+@@ -219,7 +219,7 @@
+         case Left(err) => throw new Exception(Error.formatError(err))
+       }
+       val out = new ByteArrayOutputStream
+-      interpreter.materialize(value, new ByteRenderer(out)) match {
++      interpreter.materialize(value, new ByteRenderer(out, indent)) match {
+         case Left(err) => throw new Exception(Error.formatError(err))
+         case Right(_)  =>
+       }
+@@ -233,6 +233,29 @@
+       )
+       val elem = "\"" + ("x" * 2048) + "\""
+       rendered ==> "[" + Array.fill(8)(elem).mkString(", ") + "]"
++    }
++
++    test("byteRendererBatchesConstantArrayComprehensions") {
++      val value = "data\n\"\\é水😀" * 97
++      val literal = ujson.write(ujson.Str(value))
++      val program =
++        s"""{ before: 1, items: [$literal for unused in std.range(1, 83)],
++           |  numbers: [-123.25 for unused in std.range(1, 16)],
++           |  flags: [true for unused in std.range(1, 17000)],
++           |  nested: [[null for unused in std.range(1, 16)], 2],
++           |  after: [true for unused in [error 'unused value']], empty: [0 for unused in []] }""".stripMargin
++      val expected = ujson.Obj(
++        "after" -> ujson.Arr(true),
++        "before" -> ujson.Num(1),
++        "empty" -> ujson.Arr(),
++        "flags" -> ujson.Arr.from(Seq.fill(17000)(ujson.Bool(true))),
++        "items" -> ujson.Arr.from(Seq.fill(83)(ujson.Str(value))),
++        "nested" -> ujson.Arr(ujson.Arr.from(Seq.fill(16)(ujson.Null)), ujson.Num(2)),
++        "numbers" -> ujson.Arr.from(Seq.fill(16)(ujson.Num(-123.25)))
++      )
++      for (indent <- Seq(-1, 0, 2)) {
++        renderByte(program, indent) ==> ujson.transform(expected, new Renderer(indent = indent)).toString
++      }
+     }
+ 
+     test("byteRendererEscapesDelAndC1Controls") {

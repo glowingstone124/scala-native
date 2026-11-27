@@ -2,6 +2,28 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Constant array comprehensions and batched JSON output
+
+A single-generator comprehension with a scalar literal body can store the length and repeated value in a constant array view. The evaluator still checks the source expression and leaves its elements lazy. The byte renderer encodes a repeated scalar once and emits bounded batches of the value and separators. Apply the companion patch after `sjsonnet-inline-inheritance.patch`. [Constant array patch](sjsonnet-constant-array-render.patch)
+
+| Focused workload | Inline inheritance | Constant arrays | jrsonnet 0.5.0-pre98 |
+| --- | ---: | ---: | ---: |
+| Render 300,000 copies of a number | 37.506 ms / 57.22 MiB | 4.760 ms / 5.42 MiB | 22.968 ms / 15.20 MiB |
+| Render 8,000 copies of a string with escapes and Unicode | 115.618 ms / 100.56 MiB | 5.860 ms / 5.47 MiB | 13.330 ms / 13.58 MiB |
+| Render 300,000 distinct numbers | 52.594 ms / 100.19 MiB | 52.323 ms / 100.23 MiB | 66.052 ms / 120.06 MiB |
+
+The focused run used 20 interleaved fresh processes and five separate peak RSS samples per engine and workload. The raw data contains the Jsonnet inputs, binary hashes and stdout hashes. Both sjsonnet builds emitted identical stdout. All three engines produced equivalent JSON values. [Focused timings, memory and inputs](constant-array-micro-10537.json)
+
+| Full-suite seed | Baseline wins | Inline inheritance wins | Constant array wins | Constant array time / jrsonnet |
+| --- | ---: | ---: | ---: | ---: |
+| 36301 | 18/34 | 18/34 | 18/34 | 0.793 |
+| 62003 | 17/34 | 18/34 | 18/34 | 0.793 |
+| 75139 | 18/34 | 19/34 | 18/34 | 0.788 |
+
+The baseline is the indexed-arithmetic build below. Each sjsonnet binary used the same synthetic PGO workload, release-full, full LTO, and a 96 MiB initial Immix heap on the Apple M3 Max. Seeds 36301 and 62003 used 20 samples per fixture and engine. Seed 75139 used 25. All 35 sjsonnet outputs matched byte for byte. The ratios are geometric means of the median fresh-process times on the 34 fixtures with equivalent JSON across engines. `manifestTomlEx` produced a different JSON string. The constant-array build won one more fixture than the baseline in seed 62003, with a 0.002 ms lead on `member` over jrsonnet. [Seed 36301](constant-array-36301.json) · [Seed 62003](constant-array-62003.json) · [Seed 75139](constant-array-75139.json)
+
+Scala 3.3.8 passed 693 JVM tests and 591 Native tests. The CLI matched 300 repeated stdout checks and 20 command-line cases. [Repeated output checks](engine-constant-array-immix-pgo-96m-verified.json)
+
 ## Word-at-a-time Latin-1 detection
 
 The optional runtime patch checks the high bytes of four aligned UTF-16 code units at a time when constructing a compact string from a character array. It checks the leading and trailing units individually and preserves the managed copy into the compact backing array. Apply it from the Scala Native repository root. [Runtime patch](scala-native-latin1-word.patch)
