@@ -1,0 +1,184 @@
+{
+  "binary": "engine-array-value-rebuild-immix-pgo",
+  "binary_sha256": "514452fac17a019980ffc919905afffcfa3b61aebd077002c49703216e11882d",
+  "reference": "sjsonnet stdout SHA-256 in ab.json",
+  "shuffle_seed": 5291128,
+  "results": {
+    "kube-prometheus": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "graalvm-ci": {
+      "matched": 40,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "realistic1": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "realistic2": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.02": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "substr": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "escapeStringJson": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "lstripChars": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "base64": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "comparison": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.01": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.03": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.04": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.06": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.07": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.08": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "bench.09": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "gen_big_object": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "large_string_join": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "large_string_template": {
+      "matched": 128,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "base64Decode": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "base64DecodeBytes": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "base64_byte_array": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "base64_stress": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "comparison2": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "findSubstr": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "foldl": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "manifestJsonEx": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "manifestTomlEx": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "manifestYamlDoc": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "member": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "parseInt": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "reverse": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "rstripChars": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    },
+    "stripChars": {
+      "matched": 4,
+      "mismatched": 0,
+      "nonzero": 0
+    }
+  },
+  "initial_heap": "96M"
+}

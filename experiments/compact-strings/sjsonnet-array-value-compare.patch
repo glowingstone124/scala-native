@@ -1,0 +1,65 @@
+diff --git a/sjsonnet/src/sjsonnet/Evaluator.scala b/sjsonnet/src/sjsonnet/Evaluator.scala
+index 8776d93..2b4db27 100644
+--- a/sjsonnet/src/sjsonnet/Evaluator.scala
++++ b/sjsonnet/src/sjsonnet/Evaluator.scala
+@@ -2163,6 +2163,14 @@ class Evaluator(
+           val xlen = x.length
+           if (xlen != y.length) return false
+           if (x.rangeEquals(y)) return true
++          if (x.canCompareByValue && y.canCompareByValue) {
++            var i = 0
++            while (i < xlen) {
++              if (!equal(x.value(i), y.value(i))) return false
++              i += 1
++            }
++            return true
++          }
+           // Skip shared ConcatView prefix — elements are reference-identical
+           var i = x.sharedConcatPrefixLength(y)
+           while (i < xlen) {
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+index 53f4a2d..c52d5c6 100644
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -616,6 +616,10 @@ object Val {
+       if (!isConcatView && !_reversed && (arr ne null)) arr.asInstanceOf[Array[Eval]]
+       else null
+
++    // In these views eval(i) exposes the same value through a deferred element wrapper.
++    private[sjsonnet] final def canCompareByValue: Boolean =
++      this.isInstanceOf[LazyViewArr] || this.isInstanceOf[PureIndexedArr]
++
+     private[sjsonnet] def copyEvalTo(out: mutable.ArrayBuilder.ofRef[Eval]): Unit = {
+       if (isConcatView) {
+         _concatLeft.copyEvalTo(out)
+@@ -1829,7 +1833,7 @@ object Val {
+         callPos: Position,
+         ev: EvalScope): Arr =
+       if (size == 0) Arr(pos, EMPTY_EVAL_ARRAY)
+-      else if (size < LAZY_VIEW_THRESHOLD) {
++      else if (size < 64) {
+         val result = new Array[Eval](size)
+         var i = 0
+         while (i < size) {
+diff --git a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+index ff60c78..45f78d5 100644
+--- a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
++++ b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+@@ -749,6 +749,17 @@ object EvaluatorTests extends TestSuite {
+       used ==> ujson.Num(1)
+       usedTraces ==> Vector("TRACE: (memory):1 used trace")
+     }
++    test("lazyArrayEqualityShortCircuitsInOrder") {
++      for (size <- Seq(63, 64, 4096)) {
++        val (result, traces) = evalWithTraces(
++          s"""local a = std.makeArray($size, function(i) if i < 2 then std.trace('a' + i, i) else error 'unused left');
++             |local b = std.makeArray($size, function(i) if i < 2 then std.trace('b' + i, i * 2) else error 'unused right');
++             |[a == b, a[0], b[1], a == b]""".stripMargin
++        )
++        result ==> ujson.Arr(false, 0, 2, false)
++        traces.map(_.split(' ').last) ==> Vector("a0", "b0", "a1", "b1")
++      }
++    }
+     test("identityFunctionTraces") {
+       // Issue #815: the identity-elision fast paths must force the argument exactly as a normal
+       // call would — no dropped or duplicated side effects (traces).

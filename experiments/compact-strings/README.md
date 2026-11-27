@@ -2,6 +2,56 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Lazy `std.makeArray` and array equality
+
+Apply the [array equality patch](sjsonnet-array-value-compare.patch) after `sjsonnet-merged-ranges.patch`. For nonconstant callbacks, `std.makeArray` uses the existing lazy view starting at 64 elements. When both arrays are lazy or pure indexed views, equality reads values directly. It forces the left and right values in order and stops at the first difference. The new test covers callback order, cached results and short-circuiting on both sides of the threshold.
+
+| Workload | Previous Immix build | Array equality patch |
+| --- | ---: | ---: |
+| Compare equal arrays of 2,000 elements | 4.114 ms / 5.58 MiB | 4.149 ms / 5.33 MiB |
+| Compare equal arrays of 200,000 elements | 61.665 ms / 87.28 MiB | 36.659 ms / 70.56 MiB |
+| Compare two 500,000-element arrays that differ at index zero | 5.873 ms / 20.38 MiB | 5.041 ms / 12.62 MiB |
+
+These are medians of 20 fresh process timings and five separate peak RSS samples per fixture and engine using each binary's default heap. The data includes the fixture source. [Array equality measurements](array-micro-5617.json)
+
+With a 96 MiB initial heap, the array equality build won 17/33 fixtures in both full-suite runs. Its geometric mean time ratios to jrsonnet were 0.788 and 0.796. The independently rebuilt range sort baseline at the same heap size won 17/33 and 16/33, with ratios of 0.788 and 0.798. The full-suite medians for `bench.06` were 4.916 and 6.197 ms with the patch and 4.831 and 6.049 ms for jrsonnet. [Seed 4219](immix-rebuild-4219.json) · [Seed 8677](immix-rebuild-8677.json)
+
+The patch passed 689 JVM and 587 Native tests on Scala 3.3.8. At a 96 MiB initial heap, the PGO executable matched 300 reference outputs byte for byte and passed 20 CLI cases covering stdout, stderr and exit status. [PGO output checks](engine-array-value-compare-immix-pgo-96m-verified.json)
+
+A fresh checkout at `63734a0` applied the eight application patches and rebuilt sjsonnet and its PGO profile with the same compact Scala Native toolchain. The rebuilt binary won 17/33 in both runs, with geometric mean time ratios of 0.802 and 0.793. The original array build won 16/33 and 17/33 in those runs. The rebuilt binary led on `member` by 0.043 and 0.058 ms and on kube-prometheus by 0.337 and 0.939 ms. `bench.06` and the large string template remained slower on sjsonnet. The rebuilt binary passed 300 byte-for-byte output checks and 20 CLI cases. [Seed 3181](array-value-rebuild-3181.json) · [Seed 6451](array-value-rebuild-6451.json) · [Rebuilt output checks](engine-array-value-rebuild-immix-pgo-96m-verified.json)
+
+A separate Base64 decode experiment wrote directly into a managed byte array. A 9,000,000-byte unpadded case used 75.36 MiB of peak RSS, down from 84.02 MiB. One- and two-padding-character cases still needed an output copy. The change recorded the same 16/33 and 15/33 wins as its Immix baseline. [Decode measurements](base64-micro-3853.json)
+
+## Immix initial heap size
+
+The first sweep compared the default Commix and Immix heaps and initial Immix heaps from 8 to 256 MiB. It used 17 interleaved fresh processes and five peak RSS samples per case and setting. Both collectors used the range sort patch, release-full, full LTO and literal PGO. [Heap size sweep](range-immix-heap-2339.json)
+
+| Workload | Default Immix | Immix at 64 MiB | Immix at 96 MiB | jrsonnet |
+| --- | ---: | ---: | ---: | ---: |
+| kube-prometheus | 91.640 ms / 116.14 MiB | 82.527 ms / 131.16 MiB | 86.263 ms / 116.77 MiB | 90.278 ms / 123.62 MiB |
+| realistic2 | 78.083 ms / 109.17 MiB | 68.858 ms / 117.02 MiB | 72.391 ms / 105.14 MiB | 156.859 ms / 204.30 MiB |
+
+The two full-suite runs used 20 interleaved fresh processes per engine and fixture on the Apple M3 Max. The table counts the 33 fixtures with equivalent JSON output against jrsonnet 0.5.0-pre98. The time ratio is the geometric mean of the per-fixture median time ratios. [Seed 3407](heap-full-3407.json) · [Seed 6929](heap-full-6929.json)
+
+| Configuration | Wins | Time / jrsonnet | kube-prometheus (ms) |
+| --- | ---: | ---: | ---: |
+| Commix, default heap | 16/33, 16/33 | 0.812, 0.812 | 84.495, 89.116 |
+| Immix, default heap | 16/33, 16/33 | 0.796, 0.788 | 89.352, 94.883 |
+| Immix, 64 MiB | 16/33, 17/33 | 0.792, 0.787 | 81.615, 86.081 |
+| Immix, 96 MiB | 17/33, 17/33 | 0.790, 0.794 | 84.517, 88.836 |
+| jrsonnet 0.5.0-pre98 | — | 1.000, 1.000 | 87.124, 90.890 |
+
+Set `GC_INITIAL_HEAP_SIZE=96M` for a direct CLI invocation. The benchmark runner clears inherited `GC_*` variables and accepts per-engine settings with `--initial-heap LABEL=SIZE`. Use the same sjsonnet executable for the default heap and the configured heap.
+
+```sh
+python3 bench.py --resources "$SJSONNET/bench/resources" --realworld "$REALWORLD" \
+  --source "$BIN/sjsonnet-immix" --jrsonnet "$BIN/jrsonnet-pre98" \
+  --candidate "immix64=$BIN/sjsonnet-immix" --initial-heap immix64=64M \
+  --candidate "immix96=$BIN/sjsonnet-immix" --initial-heap immix96=96M \
+  --candidate "commix=$BIN/sjsonnet-commix" \
+  --rounds 20 --seed 3407 --output /tmp/heap-full-3407.json
+```
+
 ## Lazy sorting of two integer ranges
 
 Apply [the range sort patch](sjsonnet-merged-ranges.patch) after `sjsonnet-entry-io.patch`. For two compact ranges, `std.sort` computes the length of the prefix, the overlap containing two of each value, and the suffix. Constructing the sorted view and reading an index each take constant time. Rendering the full array still visits every element.

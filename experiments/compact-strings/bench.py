@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--source", required=True, type=Path, help="sjsonnet reference executable")
     parser.add_argument("--jrsonnet", required=True, type=Path)
     parser.add_argument("--candidate", action="append", default=[], metavar="LABEL=EXE")
+    parser.add_argument("--initial-heap", action="append", default=[], metavar="LABEL=SIZE",
+                        help="set GC_INITIAL_HEAP_SIZE for an engine (repeatable)")
     parser.add_argument("--case", action="append", help="run only the named fixture (repeatable)")
     parser.add_argument("--seed", type=int, default=5291)
     parser.add_argument("--rounds", type=int, default=15)
@@ -53,6 +55,13 @@ def main():
         engines[label] = Path(path).resolve(strict=True)
     cases = fixtures(args.resources, args.realworld)
     env = {key: value for key, value in os.environ.items() if not key.startswith("GC_")}
+    initial_heaps = {}
+    for initial_heap in args.initial_heap:
+        label, separator, size = initial_heap.partition("=")
+        if not separator or label not in engines or not size or label in initial_heaps:
+            parser.error(f"expected an engine and one heap size as LABEL=SIZE, got {initial_heap!r}")
+        initial_heaps[label] = size
+    engine_envs = {label: env | {"GC_INITIAL_HEAP_SIZE": size} for label, size in initial_heaps.items()}
     rng = random.Random(args.seed)
     report = {}
     for case in args.case or cases:
@@ -63,8 +72,10 @@ def main():
             flags = ["--max-stack", "50000"] if (label, case) == ("jrsonnet", "bench.07") else []
             command = [engines[label], *flags, *cases[case]]
             start = time.perf_counter_ns()
-            result = subprocess.run(command, env=env, timeout=30, stderr=subprocess.PIPE,
-                                    stdout=subprocess.PIPE if capture else subprocess.DEVNULL)
+            result = subprocess.run(
+                command, env=engine_envs.get(label, env), timeout=30, stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+            )
             elapsed_ms = (time.perf_counter_ns() - start) / 1e6
             if result.returncode:
                 message = result.stderr.decode(errors="replace")
@@ -97,6 +108,8 @@ def main():
                     "output": outputs[label]}
             for label, times in samples.items()
         }
+        for label, size in initial_heaps.items():
+            report[case][label]["initial_heap"] = size
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(case, {label: data["median_ms"] for label, data in report[case].items()}, flush=True)
 
