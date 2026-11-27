@@ -1,0 +1,168 @@
+diff --git a/sjsonnet/src/sjsonnet/Evaluator.scala b/sjsonnet/src/sjsonnet/Evaluator.scala
+index ee49384ca16d47f82ceda406b60dc1434d2256b5..60ae3f4005c7df598794568303a2b8a841c9d5b1 100644
+--- a/sjsonnet/src/sjsonnet/Evaluator.scala
++++ b/sjsonnet/src/sjsonnet/Evaluator.scala
+@@ -2171,6 +2171,17 @@ class Evaluator(
+           val xlen = x.length
+           if (xlen != y.length) return false
+           if (x.rangeEquals(y)) return true
++          (x, y) match {
++            case (a: Val.NumericArray, b: Val.NumericArray)
++                if a.hasDirectNumbers && b.hasDirectNumbers =>
++              var i = 0
++              while (i < xlen) {
++                if (a.doubleAt(i) != b.doubleAt(i)) return false
++                i += 1
++              }
++              return true
++            case _ =>
++          }
+           if (x.canCompareByValue && y.canCompareByValue) {
+             var i = 0
+             while (i < xlen) {
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+index 3c4094238f4d3c25c6615a61a041458c3898ab0f..15c5bf46cb7ed113b165b6c84052a5b6664aeacc 100644
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -985,6 +985,11 @@ object Val {
+       new ReversedPureIndexedArr(newPos, this)
+   }
+ 
++  private[sjsonnet] trait NumericArray { self: Arr =>
++    private[sjsonnet] def hasDirectNumbers: Boolean = true
++    private[sjsonnet] def doubleAt(i: Int): Double
++  }
++
+   /** A sorted merge has a prefix, two of each overlapping value, and a suffix. */
+   private final class MergedRangesArr(
+       pos0: Position,
+@@ -992,18 +997,18 @@ object Val {
+       firstLength: Int,
+       secondStart: Double,
+       secondLength: Int)
+-      extends PureIndexedArr(pos0, firstLength + secondLength) {
++      extends PureIndexedArr(pos0, firstLength + secondLength)
++      with NumericArray {
+     private val prefixLength = math.min(firstLength.toDouble, secondStart - firstStart).toInt
+     private val overlapLength = math.min(firstLength - prefixLength, secondLength)
+     private val suffixIndex = prefixLength + overlapLength * 2
+ 
+-    protected def computeValue(i: Int): Val = {
+-      val number =
+-        if (i < prefixLength) firstStart + i
+-        else if (i < suffixIndex) secondStart + (i - prefixLength) / 2
+-        else secondStart + overlapLength + (i - suffixIndex)
+-      Val.cachedNum(pos, number)
+-    }
++    private[sjsonnet] def doubleAt(i: Int): Double =
++      if (i < prefixLength) firstStart + i
++      else if (i < suffixIndex) secondStart + (i - prefixLength) / 2
++      else secondStart + overlapLength + (i - suffixIndex)
++
++    protected def computeValue(i: Int): Val = Val.cachedNum(pos, doubleAt(i))
+ 
+     override def eval(i: Int): Eval = value(i)
+   }
+@@ -1483,22 +1488,47 @@ object Val {
+       divisor: Int,
+       private var call: Expr.ApplyBuiltin1,
+       private var ev: EvalScope)
+-      extends LazyViewArr(pos0, size) {
++      extends LazyViewArr(pos0, size)
++      with NumericArray {
+ 
+-    protected def computeAt(index: Int): Val = {
++    private val resultPos = call.pos
++    // An ordered numeric comparison can force a prefix without allocating boxed values.
++    // Remember that prefix so a later access at a greater stack depth can reuse the result.
++    private var forcedPrefix = 0
++
++    override private[sjsonnet] def hasDirectNumbers: Boolean = arr eq null
++
++    private def numberAt(index: Int): Double = {
++      val numerator = multiplier.toDouble * index + addend
++      math.floor(numerator / divisor)
++    }
++
++    private def checkElementStack(): Unit = {
+       val scope = ev
+       val expr = call
+       try {
+-        scope.checkStackDepth(expr.pos, expr)
+-        try {
+-          val numerator = multiplier.toDouble * index + addend
+-          Val.Num(expr.pos, math.floor(numerator / divisor))
+-        } finally scope.decrementStackDepth()
++        scope.checkStackDepth(resultPos, expr)
++        scope.decrementStackDepth()
+       } catch {
+         Error.withStackFrame(expr)(scope)
+       }
+     }
+ 
++    private[sjsonnet] def doubleAt(index: Int): Double = {
++      if (index > forcedPrefix) return value(index).asDouble
++      if (index == forcedPrefix) {
++        if (cachedAtPhysicalIndex(index) eq null) checkElementStack()
++        forcedPrefix += 1
++        if (forcedPrefix == size) releaseCapturedState()
++      }
++      numberAt(index)
++    }
++
++    protected def computeAt(index: Int): Val = {
++      if (index >= forcedPrefix) checkElementStack()
++      Val.Num(resultPos, numberAt(index))
++    }
++
+     override protected def releaseCapturedState(): Unit = {
+       call = null
+       ev = null
+@@ -1517,7 +1547,8 @@ object Val {
+    * Inspired by jrsonnet's RangeArray (arr/spec.rs).
+    */
+   final class RangeArr(pos0: Position, private[sjsonnet] val rangeFrom: Int, size: Int)
+-      extends Arr(pos0, null) {
++      extends Arr(pos0, null)
++      with NumericArray {
+     _length = size
+ 
+     // After materialization arr becomes non-null; delegate to parent Arr logic.
+@@ -1525,6 +1556,8 @@ object Val {
+ 
+     @inline private[sjsonnet] def isCompactRange: Boolean = !isMaterialized && !isConcatView
+ 
++    override private[sjsonnet] def hasDirectNumbers: Boolean = isCompactRange
++
+     @inline private[sjsonnet] def doubleAt(i: Int): Double =
+       if (_reversed) (rangeFrom - i).toDouble else (rangeFrom + i).toDouble
+ 
+diff --git a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+index a7bafef2807ebe82ab3a9f324d35964d7c99ac91..d9bcd2227e02c616e953505ddeed30519b9e02c6 100644
+--- a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
++++ b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+@@ -787,6 +787,24 @@ object EvaluatorTests extends TestSuite {
+           "local j = 1; std.makeArray(64, function(i) std.floor((j + 2) / 2))[5]"
+         ) ==> ujson.Num(1)
+       }
++      test("comparesCompactNumbersAndPreservesForcedPrefix") {
++        val source =
++          """local a = std.makeArray(512, function(i) std.floor(i / 2));
++            |local r = std.range(0, 255);
++            |local b = std.sort(r + std.reverse(r));
++            |[a[500], a == b, b == a, a[511], std.reverse(a)[0]]""".stripMargin
++        eval(source) ==> ujson.Arr(250, true, true, 255, 255)
++
++        val array = "local a = std.makeArray(64, function(i) std.floor((i + 2) / 2)); "
++        val compare =
++          "if a != std.makeArray(64, function(i) std.floor((i + 4) / 4)) then f(1)"
++        val forced = "local f(n) = if n == 0 then a[2] else 0 + f(n - 1); "
++        val deferred = "local f(n) = if n == 0 then a[3] else 0 + f(n - 1); "
++        eval(array + forced + compare, maxStack = 2) ==> ujson.Num(2)
++        assert(
++          evalErr(array + deferred + compare, maxStack = 2).contains("Max stack frames exceeded.")
++        )
++      }
+       test("preservesLazyErrorsAndCachedValues") {
+         val badArray = "local a = std.makeArray(64, function(i) std.floor(i / 0)); "
+         eval(badArray + "std.length(a)") ==> ujson.Num(64)

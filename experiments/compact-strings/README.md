@@ -2,6 +2,29 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Equality of compact numeric arrays
+
+Equality compares numeric elements directly when both arrays are compact ranges, sorted range merges, or floored index views. A floored view records the prefix forced by comparison so those elements can be read later without repeating the stack check. Comparison runs left to right and stops at the first mismatch. Apply the optional patch after `sjsonnet-compact-format-join.patch`. [Evaluator patch](sjsonnet-numeric-array-equality.patch)
+
+| Focused workload | Compact join | Direct numeric equality | jrsonnet 0.5.0-pre98 |
+| --- | ---: | ---: | ---: |
+| Compare a generated array with a range of 300,000 values | 12.452 ms / 38.61 MiB | 5.854 ms / 4.81 MiB | 86.802 ms / 10.00 MiB |
+| Compare two sorted merges of 600,000 values | 16.093 ms / 43.72 MiB | 5.969 ms / 4.86 MiB | 46.999 ms / 32.20 MiB |
+| Stop on the first difference in arrays of 1,000,000 values | 5.256 ms / 20.09 MiB | 4.515 ms / 4.77 MiB | 257.053 ms / 26.02 MiB |
+| Compare and then sum a generated array of 300,000 values | 13.630 ms / 38.72 MiB | 8.356 ms / 16.94 MiB | 88.233 ms / 14.45 MiB |
+
+The focused run used 30 interleaved fresh processes and five separate peak RSS samples per engine and workload. All three engines produced equivalent JSON. The data includes the Jsonnet inputs, binary hashes and stdout hashes. [Focused timings, memory and inputs](numeric-equality-micro-87363.json)
+
+| Full-suite seed | Samples per engine and fixture | Compact join wins | Direct numeric equality wins | Compact join time / jrsonnet | Direct numeric equality time / jrsonnet |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 28661 | 30 | 17/34 | 19/34 | 0.789 | 0.784 |
+| 41387 | 30 | 17/34 | 17/34 | 0.797 | 0.800 |
+| 57413 | 45 | 17/34 | 17/34 | 0.792 | 0.794 |
+
+The full-suite runs used release-full, full LTO, the same synthetic PGO inputs, and a 96 MiB initial Immix heap on the Apple M3 Max. Both sjsonnet builds produced identical stdout on 35 of 35 fixtures. Wins and geometric mean time ratios use the 34 fixtures with equivalent JSON values from jrsonnet. In seed 28661, the candidate led on `bench.06` by 0.025 ms and on `member` by 0.049 ms. The lead on both fixtures changed across runs. [Seed 28661](numeric-equality-28661.json) · [Seed 41387](numeric-equality-41387.json) · [Seed 57413](numeric-equality-57413.json)
+
+Scala 3.3.8 passed 695 sjsonnet JVM tests, 593 Native tests and 102 Scala.js evaluator tests, including a regression for stack checking after a comparison stops early. The PGO CLI matched 300 repeated stdout checks and 20 command-line cases. [Repeated output checks](engine-numeric-equality-immix-pgo-96m-verified.json)
+
 ## Compact String.join for large templates
 
 The Scala Native patch resolves the output encoding and length up front, then copies each input into the final byte array. For a template with at least 16 Ki UTF-16 code units of static text and repeated uses of a single named slot, the sjsonnet Native formatter passes slices of the template and the replacement to `String.join`. JVM and Scala.js use the existing character-array formatter. Apply the runtime patch at the Scala Native repository root and the application patch after `sjsonnet-constant-array-render.patch`. [Scala Native patch](scala-native-compact-join.patch) · [sjsonnet patch](sjsonnet-compact-format-join.patch)
