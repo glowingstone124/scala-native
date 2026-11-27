@@ -13,7 +13,8 @@ import java.{lang => jl}
 
 import scala.annotation.{switch, tailrec}
 
-import scalanative.libc.string.memcmp
+import scalanative.libc.string.{memchr, memcmp}
+import scalanative.runtime.{ByteArray, Intrinsics}
 import scalanative.unsafe._
 import scalanative.unsigned._
 
@@ -25,32 +26,78 @@ final class _String()
     with CharSequence
     with Constable
     with ConstantDesc {
-  protected[_String] var value: Array[Char] = _
+  // offset and count are UTF-16 code units. Wide strings store low byte first.
+  protected[_String] var value: Array[scala.Byte] =
+    "".asInstanceOf[_String].value
   protected[_String] var offset: Int = 0
   protected[_String] var count: Int = 0
   protected[_String] var cachedHashCode: Int = _
+  protected[_String] var coder: scala.Byte = 0
 
   @inline
   private def thisString: String =
     this.asInstanceOf[String]
 
-  def this(data: Array[scala.Byte], high: Int, start: Int, length: Int) = {
-    this()
-    if (length <= data.length - start && start >= 0 && 0 <= length) {
-      offset = 0
-      count = length
-      value = {
-        val value = new Array[Char](length)
-        val highByte = (high & 0xff) << 8
-        var i = 0
-        while (i < length) {
-          value(i) = (highByte | (data(start + i) & 0xff)).toChar
-          i += 1
-        }
-        value
+  @inline private def unitAt(index: Int): Char = {
+    val bytes = value.asInstanceOf[ByteArray]
+    val at = (offset + index) << coder
+    val low = Intrinsics.loadByte(bytes.atRawUnsafe(at)) & 0xff
+    if (coder == 0) low.toChar
+    else (low | (Intrinsics.loadByte(bytes.atRawUnsafe(at + 1)) << 8)).toChar
+  }
+
+  private def initChars(chars: Array[Char], start: Int, length: Int): Unit = {
+    if (length == 0) return
+    val src = chars.at(start)
+    var latin = 0
+    while (latin < length && src(latin) <= 0xff) latin += 1
+    coder = if (latin == length) 0 else 1
+    count = length
+    value = _String.allocateBytes(length, coder)
+    val dest = value.at(0)
+    var i = 0
+    if (coder == 0) {
+      while (i < length) {
+        dest(i) = src(i).toByte
+        i += 1
       }
     } else {
+      while (i < length) {
+        val ch = src(i)
+        dest(i * 2) = ch.toByte
+        dest(i * 2 + 1) = (ch >> 8).toByte
+        i += 1
+      }
+    }
+  }
+
+  private def initDecoded(chars: CharBuffer): Unit = {
+    val n = chars.remaining()
+    if (chars.hasArray())
+      initChars(chars.array(), chars.arrayOffset() + chars.position(), n)
+    else {
+      val array = new Array[Char](n)
+      chars.get(array)
+      initChars(array, 0, n)
+    }
+  }
+
+  def this(data: Array[scala.Byte], high: Int, start: Int, length: Int) = {
+    this()
+    if (start < 0 || length < 0 || start > data.length - length)
       throw new StringIndexOutOfBoundsException()
+    count = length
+    if ((high & 0xff) == 0 || length == 0) {
+      value = Arrays.copyOfRange(data, start, start + length)
+    } else {
+      coder = 1
+      value = _String.allocateBytes(length, coder)
+      var i = 0
+      while (i < length) {
+        value(i * 2) = data(start + i)
+        value(i * 2 + 1) = high.toByte
+        i += 1
+      }
     }
   }
 
@@ -61,10 +108,18 @@ final class _String()
       encoding: Charset
   ) = {
     this()
-    offset = 0
-    val charBuffer = encoding.decode(ByteBuffer.wrap(data, start, length))
-    value = charBuffer.array()
-    count = charBuffer.length()
+    if (start >= 0 && length >= 0 && start <= data.length - length &&
+        ((encoding eq StandardCharsets.ISO_8859_1) ||
+        ((encoding eq StandardCharsets.UTF_8) && _String.isAscii(
+          data,
+          start,
+          length
+        )))) {
+      value = Arrays.copyOfRange(data, start, start + length)
+      count = length
+    } else {
+      initDecoded(encoding.decode(ByteBuffer.wrap(data, start, length)))
+    }
   }
 
   def this(
@@ -104,10 +159,7 @@ final class _String()
   def this(data: Array[Char], start: Int, length: Int) = {
     this()
     if (start >= 0 && 0 <= length && length <= data.length - start) {
-      offset = 0
-      value = new Array[Char](length)
-      count = length
-      System.arraycopy(data, start, value, 0, count)
+      initChars(data, start, length)
     } else {
       throw new StringIndexOutOfBoundsException()
     }
@@ -116,34 +168,29 @@ final class _String()
   def this(data: Array[Char]) =
     this(data, 0, data.length)
 
-  /* Note Well:
-   *   This constructor creates a MUTABLE String. That violates
-   *   the immutable JVM specification, but is useful strictly within the
-   *   confines of "java[lang]".
-   *
-   *   Any code with access to the "data" Array can change the content and
-   *   that change will also be in a String created with this constructor.
-   *   Use with knowledge, wisdom, and discretion.
-   */
-  private[lang] def this(start: Int, length: Int, data: Array[Char]) = {
+  private[lang] def this(start: Int, length: Int, data: Array[Char]) =
+    this(data, start, length)
+
+  // Views share the immutable byte array. Their coder belongs to the backing array.
+  private def this(
+      start: Int,
+      length: Int,
+      data: Array[scala.Byte],
+      encoding: scala.Byte
+  ) = {
     this()
     value = data
     offset = start
     count = length
+    coder = encoding
   }
 
-  def this(string: _String) = {
-    this()
-    value = string.value
-    offset = string.offset
-    count = string.count
-  }
+  def this(string: _String) =
+    this(string.offset, string.count, string.value, string.coder)
 
   def this(sb: StringBuffer) = {
     this()
-    count = sb.length()
-    value = new Array[Char](count)
-    sb.getChars(0, count, value, 0)
+    sb.synchronized { initChars(sb.getValue(), 0, sb.length()) }
   }
 
   def this(codePoints: Array[Int], offset: Int, count: Int) = {
@@ -151,39 +198,55 @@ final class _String()
     if (offset < 0 || count < 0 || offset > codePoints.length - count) {
       throw new StringIndexOutOfBoundsException()
     } else {
-      this.offset = 0
-      this.value = new Array[Char](count * 2)
-      this.count = {
-        var c = 0
-        var i = offset
-        while (i < offset + count) {
-          c += Character.toChars(codePoints(i), this.value, c)
-          i += 1
+      var i = offset
+      val end = offset + count
+      var units = count
+      var wide = false
+      while (i < end) {
+        val cp = codePoints(i)
+        if (!Character.isValidCodePoint(cp))
+          throw new IllegalArgumentException()
+        if (cp > 0xff) wide = true
+        if (cp > 0xffff) units += 1
+        i += 1
+      }
+      coder = if (wide) 1 else 0
+      this.count = units
+      value = _String.allocateBytes(units, coder)
+      var pos = 0
+      i = offset
+      while (i < end) {
+        val cp = codePoints(i)
+        if (coder == 0) {
+          value(pos) = cp.toByte
+          pos += 1
+        } else if (cp <= 0xffff) {
+          _String.putWide(value, pos, cp.toChar)
+          pos += 1
+        } else {
+          _String.putWide(value, pos, Character.highSurrogate(cp))
+          _String.putWide(value, pos + 1, Character.lowSurrogate(cp))
+          pos += 2
         }
-        c
+        i += 1
       }
     }
   }
 
   def this(sb: java.lang.StringBuilder) = {
     this()
-    count = sb.length()
-    value = new Array[Char](count)
-    sb.getChars(0, count, value, 0)
+    initChars(sb.getValue(), 0, sb.length())
   }
 
   // Extended API
   def this(data: ByteBuffer, encoding: Charset) = {
     this()
-    offset = 0
-    val charBuffer = encoding.decode(data)
-    value = charBuffer.array()
-    count = charBuffer.length()
+    initDecoded(encoding.decode(data))
   }
 
   def charAt(index: Int): Char = {
     if (0 <= index && index < count) {
-      value(offset + index)
+      unitAt(index)
     } else {
       throw new StringIndexOutOfBoundsException(
         s"String index out of range: $index"
@@ -198,19 +261,12 @@ final class _String()
     Character.toUpperCase(ch)
 
   def compareTo(string: _String): Int = {
-    var o1 = offset
-    var o2 = string.offset
-    val end =
-      if (count < string.count) offset + count
-      else offset + string.count
-    val target = string.value
-    while (o1 < end) {
-      val result = value(o1) - target(o2)
-      o1 += 1
-      o2 += 1
-      if (result != 0) {
-        return result
-      }
+    val n = Math.min(count, string.count)
+    var i = 0
+    while (i < n) {
+      val diff = unitAt(i) - string.unitAt(i)
+      if (diff != 0) return diff
+      i += 1
     }
     count - string.count
   }
@@ -228,20 +284,55 @@ final class _String()
     count - str.count
   }
 
-  def concat(string: _String): _String = {
-    if (string.count == 0) {
-      this
+  private def copyToBytes(
+      dst: Array[scala.Byte],
+      start: Int,
+      dstCoder: scala.Byte
+  ): Unit = {
+    if (dstCoder == coder) {
+      System.arraycopy(
+        value,
+        offset << coder,
+        dst,
+        start << coder,
+        count << coder
+      )
     } else {
-      val buffer = new Array[Char](count + string.count)
-
-      if (count > 0) {
-        System.arraycopy(value, offset, buffer, 0, count)
+      var i = 0
+      while (i < count) {
+        _String.putWide(dst, start + i, unitAt(i))
+        i += 1
       }
+    }
+  }
 
-      System
-        .arraycopy(string.value, string.offset, buffer, count, string.count)
+  def concat(string: _String): _String = {
+    if (string.count == 0) this
+    else if (count == 0) string
+    else {
+      val n = count + string.count
+      val encoding = (coder | string.coder).toByte
+      val bytes = _String.allocateBytes(n, encoding)
+      copyToBytes(bytes, 0, encoding)
+      string.copyToBytes(bytes, count, encoding)
+      new _String(0, n, bytes, encoding)
+    }
+  }
 
-      new _String(0, buffer.length, buffer)
+  private def sameRegion(
+      start: Int,
+      other: _String,
+      otherStart: Int,
+      n: Int
+  ): scala.Boolean = {
+    if (coder == other.coder) {
+      val left = value.at((offset + start) << coder)
+      val right = other.value.at((other.offset + otherStart) << coder)
+      memcmp(left, right, (n << coder).toUInt) == 0
+    } else {
+      var i = 0
+      while (i < n && unitAt(start + i) == other.unitAt(otherStart + i)) i += 1
+      i == n
     }
   }
 
@@ -265,15 +356,7 @@ final class _String()
           if (thisHash != thatHash && thisHash != 0 && thatHash != 0) {
             false
           } else {
-            val data1 =
-              value
-                .at(offset)
-                .asInstanceOf[Ptr[scala.Byte]]
-            val data2 =
-              s.value
-                .at(s.offset)
-                .asInstanceOf[Ptr[scala.Byte]]
-            memcmp(data1, data2, (count * 2).toUInt) == 0
+            sameRegion(0, s, 0, count)
           }
         }
       }
@@ -321,13 +404,7 @@ final class _String()
     _String.format(this, args) // Must use underbarString.format()
   }
 
-  def getBytes(): Array[scala.Byte] = {
-    val buffer =
-      Charset.defaultCharset().encode(CharBuffer.wrap(value, offset, count))
-    val bytes = new Array[scala.Byte](buffer.limit())
-    buffer.get(bytes)
-    bytes
-  }
+  def getBytes(): Array[scala.Byte] = getBytes(Charset.defaultCharset())
 
   @Deprecated
   def getBytes(
@@ -336,24 +413,22 @@ final class _String()
       data: Array[scala.Byte],
       _index: Int
   ): Unit = {
-    var end = _end
-    if (0 <= start && start <= end && end <= count) {
-      end += offset
-
-      try {
-        var index = _index
-        var i = offset + start
-        while (i < end) {
-          data(index) = value(i).toByte
-          index += 1
+    if (start < 0 || _end < start || _end > count)
+      throw new StringIndexOutOfBoundsException()
+    val n = _end - start
+    if (n != 0) {
+      if (_index < 0 || _index > data.length - n)
+        throw new StringIndexOutOfBoundsException()
+      if (coder == 0) System.arraycopy(value, offset + start, data, _index, n)
+      else {
+        val src = value.at((offset + start) << 1)
+        val dst = data.at(_index)
+        var i = 0
+        while (i < n) {
+          dst(i) = src(i << 1)
           i += 1
         }
-      } catch {
-        case e: ArrayIndexOutOfBoundsException =>
-          throw new StringIndexOutOfBoundsException()
       }
-    } else {
-      throw new StringIndexOutOfBoundsException()
     }
   }
 
@@ -365,22 +440,46 @@ final class _String()
         case e: UnsupportedCharsetException =>
           throw new java.io.UnsupportedEncodingException(encoding)
       }
-    val buffer = charset.encode(CharBuffer.wrap(value, offset, count))
-    val bytes = new Array[scala.Byte](buffer.limit())
-    buffer.get(bytes)
-    bytes
+    getBytes(charset)
   }
 
   def getBytes(encoding: Charset): Array[scala.Byte] = {
-    val buffer = encoding.encode(CharBuffer.wrap(value, offset, count))
-    val bytes = new Array[scala.Byte](buffer.limit())
-    buffer.get(bytes)
-    bytes
+    if (coder == 0 && ((encoding eq StandardCharsets.ISO_8859_1) ||
+        ((encoding eq StandardCharsets.UTF_8) && _String.isAscii(
+          value,
+          offset,
+          count
+        )))) {
+      Arrays.copyOfRange(value, offset, offset + count)
+    } else {
+      val buffer = encoding.encode(CharBuffer.wrap(toCharArray()))
+      val bytes = new Array[scala.Byte](buffer.remaining())
+      buffer.get(bytes)
+      bytes
+    }
   }
 
   def getChars(start: Int, end: Int, buffer: Array[Char], index: Int): Unit = {
     if (0 <= start && start <= end && end <= count) {
-      System.arraycopy(value, start + offset, buffer, index, end - start)
+      val n = end - start
+      if (index < 0 || index > buffer.length - n)
+        throw new ArrayIndexOutOfBoundsException(index)
+      if (n > 0) {
+        val src = value.at((offset + start) << coder)
+        val dest = buffer.at(index)
+        var i = 0
+        if (coder == 0) {
+          while (i < n) {
+            dest(i) = (src(i) & 0xff).toChar
+            i += 1
+          }
+        } else {
+          while (i < n) {
+            dest(i) = ((src(i * 2) & 0xff) | (src(i * 2 + 1) << 8)).toChar
+            i += 1
+          }
+        }
+      }
     } else {
       throw new StringIndexOutOfBoundsException()
     }
@@ -393,11 +492,10 @@ final class _String()
       if (count == 0) {
         0
       } else {
-        val data = value.at(offset)
         var hash = 0
         var i = 0
         while (i < count) {
-          hash = data(i) + ((hash << 5) - hash)
+          hash = unitAt(i) + ((hash << 5) - hash)
           i += 1
         }
         cachedHashCode = hash
@@ -432,27 +530,24 @@ final class _String()
    *   For details, see note above indexOfImpl(str, fromIndex, toIndex).
    */
   private def indexOfImpl(ch: Int, beginIndex: Int, endIndex: Int): Int = {
-    // This is a good candidate for someday using memchr().
-
-    var start = beginIndex
-
+    if (coder == 0) {
+      if (ch < 0 || ch > 0xff || beginIndex == endIndex) return -1
+      val start = value.at(offset + beginIndex)
+      val found = memchr(start, ch, (endIndex - beginIndex).toUInt)
+      return if (found == null) -1 else beginIndex + (found - start).toInt
+    }
     if (ch >= 0 && ch <= Character.MAX_VALUE) {
-      var i = offset + start
-      while (i < offset + endIndex) {
-        if (value(i) == ch)
-          return i - offset
-
+      var i = beginIndex
+      while (i < endIndex) {
+        if (unitAt(i) == ch) return i
         i += 1
       }
     } else if (ch > Character.MAX_VALUE && ch <= Character.MAX_CODE_POINT) {
-      var i = start
-      while (i < endIndex) {
-        val codePoint = codePointAt(i)
-        if (codePoint == ch) {
-          return i
-        } else if (codePoint >= Character.MIN_SUPPLEMENTARY_CODE_POINT) {
-          i += 1
-        }
+      var i = beginIndex
+      val hi = Character.highSurrogate(ch)
+      val lo = Character.lowSurrogate(ch)
+      while (i < endIndex - 1) {
+        if (unitAt(i) == hi && unitAt(i + 1) == lo) return i
         i += 1
       }
     }
@@ -488,57 +583,35 @@ final class _String()
    *   fulfills the preconditions but 'this(beginIndex)' will throw.
    */
   private def indexOfImpl(str: _String, beginIndex: Int, endIndex: Int): Int = {
-    val needleLen = str.count
-
-    if (needleLen == 0) {
-      beginIndex
-    } else if (needleLen > (endIndex - beginIndex)) {
-      /* needleLen is now known to be >= 1.
-       * If needle is longer than haystack slice, it will never match.
-       * Given prior precondition checking, this also filters out either
-       * or both of 'this' or the slice being a zero length empty _String,
-       * a.k.a "".
-       */
-      -1
-    } else {
-      val haystackStartPtr =
-        this.value.at(offset + beginIndex).asInstanceOf[Ptr[Byte]]
-
-      val haystackEndPtr =
-        haystackStartPtr + ((endIndex - beginIndex) * 2) // First excluded byte
-
-      var result = -1
-
-      var cursor = haystackStartPtr
-
-      while (cursor.toLong < haystackEndPtr.toLong) {
-        val nHaystackBytesRemaining = (haystackEndPtr - cursor).toInt
-
-        val foundAt = MemmemImpl
-          .memmem(
-            cursor,
-            nHaystackBytesRemaining,
-            str.value.at(str.offset),
-            str.count * 2
-          )
-          .asInstanceOf[Ptr[Byte]]
-
-        if (foundAt == null) {
-          cursor = haystackEndPtr
-        } else if ((foundAt.toInt & 0x1) == 1) { // found on odd bit boundary
-          cursor = foundAt + 1 // skip to next 16 bit Character boundary
-        } else { // found on even bit boundary
-          cursor = haystackEndPtr
-          val foundOffsetCharCount =
-            ((foundAt.toLong - haystackStartPtr.toLong) >> 1).toInt
-
-          // Make relative to public start of 'this': (this.value + offset)
-          result = beginIndex + foundOffsetCharCount
-        }
+    val n = str.count
+    if (n == 0) return beginIndex
+    if (n > endIndex - beginIndex) return -1
+    if (n == 1) return indexOfImpl(str.unitAt(0), beginIndex, endIndex)
+    if (coder == str.coder) {
+      val start = value.at((offset + beginIndex) << coder)
+      val limit = start + ((endIndex - beginIndex) << coder)
+      val needle = str.value.at(str.offset << coder)
+      var from = start
+      while (from != limit) {
+        val hit = MemmemImpl
+          .memmem(from, (limit - from).toInt, needle, n << coder)
+          .asInstanceOf[Ptr[scala.Byte]]
+        if (hit == null) return -1
+        val distance = (hit - start).toInt
+        if (coder == 0 || (distance & 1) == 0)
+          return beginIndex + (distance >> coder)
+        from = hit + 1
       }
-
-      result
+    } else {
+      val first = str.unitAt(0).toInt
+      val limit = endIndex - n + 1
+      var i = indexOfImpl(first, beginIndex, limit)
+      while (i >= 0) {
+        if (sameRegion(i, str, 0, n)) return i
+        i = indexOfImpl(first, i + 1, limit)
+      }
     }
+    -1
   }
 
   def indexOf(str: _String): Int =
@@ -570,10 +643,10 @@ final class _String()
         start = count - 1
       }
       if (c >= 0 && c <= Character.MAX_VALUE) {
-        var i = offset + start
-        while (i >= offset) {
-          if (value(i) == c) {
-            return i - offset
+        var i = start
+        while (i >= 0) {
+          if (unitAt(i) == c) {
+            return i
           } else {
             i -= 1
           }
@@ -606,24 +679,13 @@ final class _String()
         if (start > count - subCount) {
           start = count - subCount
         }
-        val target = subString.value
-        val subOffset = subString.offset
-        val firstChar = target(subOffset)
-        val end = subOffset + subCount
-        while (true) {
-          val i = lastIndexOf(firstChar, start)
-          if (i == -1) {
-            return -1
-          }
-          var o1 = offset + i
-          var o2 = subOffset
-          while ({ o2 += 1; o2 } < end && value({ o1 += 1; o1 }) == target(o2))
-            ()
-          if (o2 == end) {
-            return i
-          }
-          start = i - 1
+        val first = subString.unitAt(0)
+        var i = lastIndexOf(first, start)
+        while (i >= 0) {
+          if (sameRegion(i, subString, 0, subCount)) return i
+          i = lastIndexOf(first, i - 1)
         }
+        return -1
       }
 
       if (start < count) start else count
@@ -634,18 +696,9 @@ final class _String()
 
   @inline def length(): Int = count
 
-  private class _StringLineReader(
-      src: Array[Char],
-      srcOffset: Int,
-      srcCount: Int
-  ) {
-    /* See also similar code in java.io.BufferedReader
-     * Strings are immutable, so the content of the array should not
-     * change while it is being traversed by this class.
-     */
-
-    var nextOrigin = srcOffset
-    val srcEnd = srcOffset + srcCount
+  private class _StringLineReader {
+    var nextOrigin = 0
+    val srcEnd = count
 
     def readLine(): _String = {
       if (nextOrigin >= srcEnd) {
@@ -655,39 +708,30 @@ final class _String()
         var cursor = origin
 
         while ((cursor < srcEnd) &&
-            ((src(cursor) != '\n') && src(cursor) != '\r')) {
+            ((unitAt(cursor) != '\n') && unitAt(cursor) != '\r')) {
           cursor += 1
         }
 
         val nChars = cursor - origin
 
         if (cursor < srcEnd) {
-          if (src(cursor) == '\r')
+          if (unitAt(cursor) == '\r')
             cursor += 1
 
-          if ((cursor < srcEnd) && src(cursor) == '\n')
+          if ((cursor < srcEnd) && unitAt(cursor) == '\n')
             cursor += 1
         }
 
         nextOrigin = cursor
 
-        new _String(src, origin, nChars)
+        substring(origin, origin + nChars)
       }
     }
   }
 
   /** @since JDK 11 */
   def lines(): jus.Stream[_String] = {
-    /* Library methods are supposed to be reasonably fast.
-     * The obvious implementation, which works, is
-     *    (new java.io.BufferedReader(new java.io.StringReader(this))).lines()
-     *
-     * Since this method is a member of the _String class, it has access to the
-     * underlying Class "value" Array[Char]. Allowing it to use Array indexing
-     * to pursue faster execution and fewer allocations.
-     */
-
-    val lineSrc = new _StringLineReader(value, offset, count)
+    val lineSrc = new _StringLineReader
 
     // "this.count" - high guess for maximum possible lines not an exact number
     val spliter =
@@ -733,21 +777,7 @@ final class _String()
       val right = other.substring(ooffset, ooffset + len)
       left.equalsIgnoreCase(right)
     } else {
-      /* Avoid actually instantiating substrings.
-       *
-       * This is logically a six argument ju.Arrays.equals(). Open code here
-       * to skip the latter checking arguments that have already been checked.
-       */
-
-      val data1 = this.value
-        .at(this.offset + toffset)
-        .asInstanceOf[Ptr[scala.Byte]]
-
-      val data2 = other.value
-        .at(other.offset + ooffset)
-        .asInstanceOf[Ptr[scala.Byte]]
-
-      memcmp(data1, data2, (len * 2).toUInt) == 0
+      sameRegion(toffset, other, ooffset, len)
     }
   }
 
@@ -791,8 +821,7 @@ final class _String()
     if (index == -1) {
       this
     } else {
-      val buffer = new Array[Char](count)
-      System.arraycopy(value, offset, buffer, 0, count)
+      val buffer = toCharArray()
 
       while ({
         buffer(index) = newChar
@@ -825,7 +854,7 @@ final class _String()
 
         var i = 0
         while (i < count) {
-          buffer.append(value(offset + i))
+          buffer.append(unitAt(i))
           buffer.append(rs)
           i += 1
         }
@@ -837,13 +866,13 @@ final class _String()
       val tl = target.length()
       var tail = 0
       while ({
-        buffer.append(value, offset + tail, index - tail)
+        buffer.append(thisString, tail, index)
         buffer.append(rs)
         tail = index + tl
         index = indexOf(ts, tail)
         index != -1
       }) ()
-      buffer.append(value, offset + tail, count - tail)
+      buffer.append(thisString, tail, count)
 
       buffer.toString
     }
@@ -859,7 +888,7 @@ final class _String()
     if (start == 0) {
       this
     } else if (0 <= start && start <= count) {
-      new _String(offset + start, count - start, value)
+      new _String(offset + start, count - start, value, coder)
     } else {
       throw new StringIndexOutOfBoundsException(start)
     }
@@ -876,12 +905,12 @@ final class _String()
         throw new StringIndexOutOfBoundsException(end)
       }
 
-      new _String(offset + start, end - start, value)
+      new _String(offset + start, end - start, value, coder)
     }
 
   def toCharArray(): Array[Char] = {
     val buffer = new Array[Char](count)
-    System.arraycopy(value, offset, buffer, 0, count)
+    getChars(0, count, buffer, 0)
     buffer
   }
 
@@ -1200,13 +1229,13 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   private def toCase(convert: Int => Int): _String = {
     if (count == 0) return this
     val buf = new jl.StringBuilder(count)
-    var i = offset
-    while (i < offset + count) {
-      val high = value(i)
+    var i = 0
+    while (i < count) {
+      val high = unitAt(i)
       i += 1
       if (Character.isHighSurrogate(high)) {
-        if (i < offset + count) {
-          val low = value(i)
+        if (i < count) {
+          val low = unitAt(i)
           i += 1
           if (Character.isLowSurrogate(low)) {
             val cp = Character.toCodePoint(high, low)
@@ -1333,22 +1362,22 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   }
 
   def trim(): _String = {
-    var start = offset
-    val last = offset + count - 1
+    var start = 0
+    val last = count - 1
     var end = last
 
-    while ((start <= end) && (value(start) <= ' ')) {
+    while ((start <= end) && (unitAt(start) <= ' ')) {
       start += 1
     }
 
-    while ((end >= start) && (value(end) <= ' ')) {
+    while ((end >= start) && (unitAt(end) <= ' ')) {
       end -= 1
     }
 
-    if (start == offset && end == last) {
+    if (start == 0 && end == last) {
       this
     } else {
-      new _String(start, end - start + 1, value)
+      substring(start, end + 1)
     }
   }
 
@@ -1430,32 +1459,54 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
     if (index < 0 || index >= count) {
       throw new StringIndexOutOfBoundsException()
     } else {
-      Character.codePointAt(value, index + offset, offset + count)
+      Character.codePointAt(this, index)
     }
 
   def codePointBefore(index: Int): Int =
     if (index < 1 || index > count) {
       throw new StringIndexOutOfBoundsException()
     } else {
-      Character.codePointBefore(value, index + offset)
+      Character.codePointBefore(this, index)
     }
 
   def codePointCount(beginIndex: Int, endIndex: Int): Int =
     if (beginIndex < 0 || endIndex > count || beginIndex > endIndex) {
       throw new StringIndexOutOfBoundsException()
     } else {
-      Character
-        .codePointCount(value, beginIndex + offset, endIndex - beginIndex)
+      var n = endIndex - beginIndex
+      if (coder != 0) {
+        var i = beginIndex
+        while (i < endIndex - 1) {
+          if (Character.isSurrogatePair(unitAt(i), unitAt(i + 1))) {
+            n -= 1
+            i += 1
+          }
+          i += 1
+        }
+      }
+      n
     }
 
   def contains(cs: CharSequence): scala.Boolean =
     indexOf(cs.toString) >= 0
 
   def offsetByCodePoints(index: Int, codePointOffset: Int): Int = {
-    val s = index + offset
-    val r =
-      Character.offsetByCodePoints(value, offset, count, s, codePointOffset)
-    r - offset
+    if (index < 0 || index > count || codePointOffset < -index ||
+        codePointOffset > count - index)
+      throw new StringIndexOutOfBoundsException()
+    if (coder == 0) return index + codePointOffset
+    var i = index
+    var remaining = codePointOffset
+    while (remaining > 0 && i < count) {
+      i += Character.charCount(codePointAt(i))
+      remaining -= 1
+    }
+    while (remaining < 0 && i > 0) {
+      i -= Character.charCount(codePointBefore(i))
+      remaining += 1
+    }
+    if (remaining != 0) throw new StringIndexOutOfBoundsException()
+    i
   }
 
   def stripLeading(): String = {
@@ -1679,6 +1730,33 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
 }
 
 object _String {
+  private def allocateBytes(n: Int, coder: scala.Byte): Array[scala.Byte] = {
+    if (n < 0 || n > (Int.MaxValue >> coder)) throw new OutOfMemoryError()
+    new Array[scala.Byte](n << coder)
+  }
+
+  @inline private def putWide(
+      bytes: Array[scala.Byte],
+      index: Int,
+      ch: Char
+  ): Unit = {
+    val at = index << 1
+    bytes(at) = ch.toByte
+    bytes(at + 1) = (ch >> 8).toByte
+  }
+
+  private def isAscii(
+      bytes: Array[scala.Byte],
+      start: Int,
+      n: Int
+  ): scala.Boolean = {
+    if (n == 0) return true
+    val src = bytes.at(start)
+    var i = 0
+    while (i < n && src(i) >= 0) i += 1
+    i == n
+  }
+
   final def CASE_INSENSITIVE_ORDER: Comparator[_String] =
     CaseInsensitiveComparator
 
@@ -1689,12 +1767,12 @@ object _String {
       o1.compareToIgnoreCase(o2)
   }
 
-  private object ASCII {
-    val chars: Array[Char] = new Array[Char](128)
+  private object Latin1 {
+    val bytes = new Array[scala.Byte](256)
     locally {
       var i = 0
-      while (i < chars.length) {
-        chars(i) = i.toChar
+      while (i < bytes.length) {
+        bytes(i) = i.toByte
         i += 1
       }
     }
@@ -1737,7 +1815,7 @@ object _String {
 
   def valueOf(value: Char): _String = {
     val s =
-      if (value < 128) new _String(value, 1, ASCII.chars)
+      if (value <= 0xff) new _String(value.toInt, 1, Latin1.bytes, 0.toByte)
       else new _String(0, 1, Array(value))
     s.cachedHashCode = value
     s

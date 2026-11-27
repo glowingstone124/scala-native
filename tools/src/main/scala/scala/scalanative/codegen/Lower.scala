@@ -41,7 +41,7 @@ private[scalanative] object Lower {
     private val stringFieldNames = {
       val node = ClassRef.unapply(nir.Rt.StringName).get
       val names = layout(node).entries.map(_.name)
-      assert(names.length == 4, "java.lang.String is expected to have 4 fields")
+      assert(names.length == nir.Rt.jlStringFields.size, "unexpected java.lang.String layout")
       names
     }
 
@@ -1966,30 +1966,27 @@ private[scalanative] object Lower {
 
     def genStringVal(value: String): nir.Val = {
       val StringCls = ClassRef.unapply(nir.Rt.StringName).get
-      val CharArrayCls = ClassRef.unapply(CharArrayName).get
-
-      val chars = value.toCharArray
-      val charsLength = nir.Val.Int(chars.length)
-      val charsConst = nir.Val.Const(
+      val byteArrayCls = ClassRef.unapply(ByteArrayName).get
+      val (coder, bytes) = encodeString(value)
+      val bytesConst = nir.Val.Const(
         nir.Val.StructValue(
-          rtti(CharArrayCls).const ::
+          rtti(byteArrayCls).const ::
             meta.lockWordVals :::
-            charsLength ::
-            nir.Val.Int(2) :: // stride is used only by GC
-            nir.Val.ArrayValue(
-              nir.Type.Char,
-              chars.toSeq.map(nir.Val.Char(_))
-            ) :: Nil
+            nir.Val.Int(bytes.length) ::
+            nir.Val.Int(1) ::
+            nir.Val.ArrayValue(nir.Type.Byte, bytes.toSeq.map(nir.Val.Byte(_))) :: Nil
         )
       )
 
       val fieldValues = stringFieldNames.map {
         case nir.Rt.StringValueName =>
-          charsConst
+          bytesConst
         case nir.Rt.StringOffsetName =>
           zero
         case nir.Rt.StringCountName =>
-          charsLength
+          nir.Val.Int(value.length)
+        case nir.Rt.StringCoderName =>
+          nir.Val.Byte(coder)
         case nir.Rt.StringCachedHashCodeName =>
           nir.Val.Int(stringHashCode(value))
         case _ =>
@@ -2104,6 +2101,21 @@ private[scalanative] object Lower {
       }
   }
 
+  // Same layout as java.lang.String, including individual surrogate code units.
+  def encodeString(s: String): (Byte, Array[Byte]) = {
+    val coder: Byte = if (s.forall(_ <= 0xff)) 0 else 1
+    val bytes = new Array[Byte](s.length << coder)
+    var i = 0
+    while (i < s.length) {
+      val ch = s.charAt(i)
+      val at = i << coder
+      bytes(at) = ch.toByte
+      if (coder != 0) bytes(at + 1) = (ch >> 8).toByte
+      i += 1
+    }
+    (coder, bytes)
+  }
+
   // Update java.lang.String::hashCode whenever you change this method.
   def stringHashCode(s: String): Int =
     if (s.length == 0) {
@@ -2158,8 +2170,8 @@ private[scalanative] object Lower {
   )
   val excInit = nir.Val.Global(excptnInitGlobal, nir.Type.Ptr)
 
-  val CharArrayName =
-    nir.Global.Top("scala.scalanative.runtime.CharArray")
+  val ByteArrayName =
+    nir.Global.Top("scala.scalanative.runtime.ByteArray")
 
   val BoxesRunTime = nir.Global.Top("scala.runtime.BoxesRunTime$")
   val RuntimeBoxes = nir.Global.Top("scala.scalanative.runtime.Boxes$")
@@ -2472,7 +2484,7 @@ private[scalanative] object Lower {
     buf ++= nir.Rt.jlClassFields
     buf += nir.Rt.StringName
     buf ++= nir.Rt.jlStringFields
-    buf += CharArrayName
+    buf += ByteArrayName
     buf += BoxesRunTime
     buf += RuntimeBoxes
     buf += unitName

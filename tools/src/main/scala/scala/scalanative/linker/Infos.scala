@@ -258,6 +258,8 @@ object ReachabilityAnalysis {
     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
     lazy val StringValueField =
       infos(nir.Rt.StringValueName).asInstanceOf[Field]
+    lazy val StringCoderField =
+      infos(nir.Rt.StringCoderName).asInstanceOf[Field]
     lazy val StringOffsetField =
       infos(nir.Rt.StringOffsetName).asInstanceOf[Field]
     lazy val StringCountField =

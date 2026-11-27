@@ -81,8 +81,8 @@ typedef struct {
 
 typedef struct {
     ArrayHeader header;
-    uint16_t values[0];
-} CharArray;
+    uint8_t values[0];
+} StringByteArray;
 
 typedef struct StringObject {
     // ObjectHeader
@@ -92,10 +92,11 @@ typedef struct StringObject {
 #endif
     // Object fields
     // Best effort, order of fields is not guaranteed
-    CharArray *value;
+    StringByteArray *value;
     int32_t offset;
     int32_t count;
     int32_t cached_hash_code;
+    uint8_t coder;
 } StringObject;
 
 typedef struct Chunk Chunk;
@@ -158,21 +159,19 @@ static inline Field_t Field_allignedLockRef(const Field_t field) {
 }
 #endif
 
-/* Returns a wide string containg Class.name of given object based on UTF-8
- * java.lang.String value.
- * Caller of this function is responsible for freeing returned pointer. Function
- * can fail if StringObject layout does not match the runtime layout
- */
+/* Return the class name for GC diagnostics. The caller owns the buffer. */
 static inline wchar_t *Object_nameWString(Object *object) {
-    // Depending on platform wchar_t might be 2 or 4 bytes
-    // Always convert Scala Char to wchar_t
-    CharArray *strChars = object->rtti->rt.name->value;
-    int nameLength = strChars->header.length;
-    wchar_t *buf = calloc(nameLength + 1, sizeof(wchar_t));
-    for (int i = 0; i < nameLength; i++) {
-        buf[i] = (wchar_t)strChars->values[i];
+    const StringObject *name = object->rtti->rt.name;
+    const uint8_t *bytes = name->value->values;
+    wchar_t *buf = calloc((size_t)name->count + 1, sizeof(wchar_t));
+    if (buf == NULL)
+        return NULL;
+    for (int i = 0; i < name->count; i++) {
+        size_t at = (size_t)(name->offset + i) << name->coder;
+        buf[i] = name->coder == 0
+                     ? bytes[at]
+                     : (wchar_t)(bytes[at] | ((uint16_t)bytes[at + 1] << 8));
     }
-    buf[nameLength] = 0;
     return buf;
 }
 

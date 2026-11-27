@@ -73,17 +73,15 @@ private[interflow] final class State(val blockId: nir.Local)(
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
   ): Addr = {
-    val charsArray = value.toArray
-    val charsAddr = allocArray(nir.Type.Char, charsArray.length, zone = None)
-    val chars = derefVirtual(charsAddr)
-    charsArray.zipWithIndex.foreach {
-      case (value, idx) =>
-        chars.values(idx) = nir.Val.Char(value)
-    }
-    val values = new Array[nir.Val](4)
-    values(analysis.StringValueField.index) = nir.Val.Virtual(charsAddr)
+    val (coder, bytes) = Lower.encodeString(value)
+    val addr = allocArray(nir.Type.Byte, bytes.length, zone = None)
+    val array = derefVirtual(addr)
+    bytes.indices.foreach(i => array.values(i) = nir.Val.Byte(bytes(i)))
+    val values = new Array[nir.Val](analysis.StringClass.fields.length)
+    values(analysis.StringValueField.index) = nir.Val.Virtual(addr)
     values(analysis.StringOffsetField.index) = nir.Val.Int(0)
-    values(analysis.StringCountField.index) = nir.Val.Int(charsArray.length)
+    values(analysis.StringCountField.index) = nir.Val.Int(value.length)
+    values(analysis.StringCoderField.index) = nir.Val.Byte(coder)
     values(analysis.StringCachedHashCodeField.index) =
       nir.Val.Int(Lower.stringHashCode(value))
     alloc(StringKind, analysis.StringClass, values, zone = None)
@@ -342,15 +340,24 @@ private[interflow] final class State(val blockId: nir.Local)(
         )
       case VirtualInstance(StringKind, _, values, zone)
           if !hasEscaped(values(analysis.StringValueField.index)) =>
-        val nir.Val.Virtual(charsAddr) = values(
+        val nir.Val.Virtual(addr) = values(
           analysis.StringValueField.index
         ): @unchecked
-        val chars = derefVirtual(charsAddr).values
-          .map {
-            case nir.Val.Char(v) => v
-            case _               => unreachable
-          }
-          .toArray[Char]
+        val nir.Val.Byte(coder) = values(
+          analysis.StringCoderField.index
+        ): @unchecked
+        val nir.Val.Int(count) = values(
+          analysis.StringCountField.index
+        ): @unchecked
+        val bytes = derefVirtual(addr).values
+        def byteAt(i: Int): Int = bytes(i) match {
+          case nir.Val.Byte(v) => v & 0xff
+          case _               => unreachable
+        }
+        val chars = Array.tabulate[Char](count) { i =>
+          if (coder == 0) byteAt(i).toChar
+          else (byteAt(i * 2) | (byteAt(i * 2 + 1) << 8)).toChar
+        }
         nir.Val.String(new java.lang.String(chars))
       case VirtualInstance(_, cls, values, zone) =>
         emitVirtual(addr)(

@@ -238,7 +238,8 @@ class StringLikeSynthProvider(ArrayLikeSynthProvider):
         return ch
 
     def get_summary(self):
-        strval = string_from_ptr(self.ptr, min(self.len, max_string_summary_langth))
+        strval = string_from_ptr(self.ptr, min(self.len, max_string_summary_langth),
+                                 self.encoding, self.item_size)
         if self.len > max_string_summary_langth:
             strval += u'...'
         return u'"%s"' % strval
@@ -247,16 +248,19 @@ class StringSynthProvider(StringLikeSynthProvider):
     def ptr_and_len(self, valobj):
         offset = gcm(valobj, "offset").GetValueAsUnsigned()
         count = gcm(valobj, "count").GetValueAsUnsigned()
-        arrayUnsized = gcm(valobj, "value", "values")
-        # Quick, hot path
-        if(offset == 0):
-          return (array_as_pointer(arrayUnsized),count)
-        elementType = arrayUnsized.GetType().GetArrayElementType()
-        arrayAddr = arrayUnsized.GetLoadAddress()
-        offsetAddr = arrayAddr + offset * elementType.GetByteSize()
-        pointerToOffset = arrayUnsized.CreateValueFromAddress("data", offsetAddr, elementType.GetPointerType())
-        return (pointerToOffset, count)
-  
+        array = gcm(valobj, "value", "values")
+        element = array.GetType().GetArrayElementType()
+        target = valobj.GetTarget()
+        if element.GetByteSize() == 2:  # Older binaries use CharArray.
+            self.encoding = 'utf-16-be' if target.GetByteOrder() == lldb.eByteOrderBig else 'utf-16-le'
+        elif gcm(valobj, "coder").GetValueAsUnsigned() == 0:
+            self.encoding = 'latin-1'
+        else:
+            self.encoding = 'utf-16-le'
+            element = target.GetBasicType(lldb.eBasicTypeUnsignedShort)
+        address = array.GetLoadAddress() + offset * element.GetByteSize()
+        return (array.CreateValueFromAddress("data", address, element).AddressOf(), count)
+
 
 def __lldb_init_module(debugger_obj, internal_dict): # pyright: ignore
     log.info('Initializing')

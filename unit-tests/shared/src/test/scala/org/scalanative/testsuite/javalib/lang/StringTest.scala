@@ -12,6 +12,36 @@ import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 class StringTest {
 
+  @Test def latin1AndWideSubstringUseTheSameCodeUnits(): Unit = {
+    val input = Array('x', '\u0000', '\u00e9', '\u00ff', 'y')
+    val latin = new String(input, 1, 3)
+    input(2) = 'z'
+    val wide = ("\u0100" + latin + "\u0100").substring(1, 4)
+    for ((a, b) <- Seq((latin, wide), (wide, latin))) {
+      assertEquals("\u0000\u00e9\u00ff", a)
+      assertEquals(a, b)
+      assertEquals(a.hashCode(), b.hashCode())
+      assertEquals(0, a.compareTo(b))
+      assertTrue(a.regionMatches(1, b, 1, 2))
+      assertEquals(1, a.indexOf(b.substring(1)))
+      assertEquals(0, a.lastIndexOf(b))
+      assertEquals("\u0000\u00e9\u00ff\u0000\u00e9\u00ff", a.concat(b))
+      assertArrayEquals(a.toCharArray(), b.toCharArray())
+    }
+  }
+
+  @Test def compactStringPreservesUnpairedSurrogatesAndSliceBounds(): Unit = {
+    val pair = "\ud83d\ude00"
+    val low = pair.substring(1)
+    assertEquals(0xde00, low.codePointBefore(1))
+    assertEquals(1, low.codePointCount(0, 1))
+    assertEquals(0, pair.offsetByCodePoints(2, -1))
+    val unpaired = new String(Array('\ud83d', '\ud83d', '\ude00', '\udc00'))
+    assertEquals("\ud83d\ud83d\ude00\udc00", unpaired)
+    assertEquals(3, unpaired.codePointCount(0, 4))
+    assertEquals(unpaired, new String(unpaired.toCharArray()))
+  }
+
   @Test def stringArrayByteIntIntStringWithNullEncoding(): Unit = {
     assertThrows(
       classOf[java.lang.NullPointerException],
