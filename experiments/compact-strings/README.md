@@ -2,6 +2,23 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## PGO with generated literal workloads
+
+Build the revised parser with `--deployment-workloads --literal-workloads` to add a 12,000-element integer table and a generated text report to the existing PGO training set. The original four small programs still determine the Darwin symbol order. All 35 timing fixtures were held out from training. [PGO build script](build-pgo.py)
+
+| Build | Cases ahead of jrsonnet | Geometric mean relative to jrsonnet | member (ms) | kube-prometheus (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Revised parser with deployment PGO | 17/33, 16/33 | 0.787, 0.798 | 5.243, 5.143 | 85.758, 83.059 |
+| Revised parser with deployment and literal PGO | 17/33, 17/33 | 0.786, 0.798 | 5.073, 4.957 | 84.179, 83.288 |
+| Revised parser with deployment PGO and delayed Commix workers | 17/33, 16/33 | 0.776, 0.786 | 5.117, 5.247 | 85.227, 84.604 |
+| jrsonnet 0.5.0-pre98 | | 1.000, 1.000 | 5.315, 5.030 | 88.780, 86.630 |
+
+Each run uses 20 interleaved fresh processes per engine and fixture with the default heap. The two matched-output aggregates cover 33 fixtures. The literal PGO build led on `member` by 4.6% and 1.5%. The large string template still took 8.064 and 6.626 ms against 6.097 and 4.638 ms. The delayed-worker build is a separate local experiment. [Seed 3793](extra-pgo-3793.json) · [Seed 7489](extra-pgo-7489.json)
+
+The literal PGO executable matched 300 repeated stdout checks byte for byte and passed 20 CLI parity cases covering stdout, stderr and exit status. [Literal PGO output checks](engine-token-scan-literal-pgo-verified.json)
+
+A fresh invocation of the build script produced a binary with slightly different machine code. It passed the same output and CLI checks. In two more runs it led on 16/33 fixtures each time, with geometric means of 0.788 and 0.804 times jrsonnet. Its `member` medians were 4.380 and 4.257 ms versus 4.296 and 4.250 ms. The majority observed with the first binary did not carry over to the rebuild. [Seed 1973](release-pgo-1973.json) · [Seed 8699](release-pgo-8699.json) · [Rebuild output checks](engine-token-scan-release-pgo-verified.json)
+
 ## Decimal literals, integer arrays and quoted strings
 
 The parser scans unsigned decimal literals of up to 18 digits directly. An array of unsigned 32-bit literals can skip per-element expression parsing. Starting at 16 elements, each entry stores its source offset and value in one `Long` and constructs a number when read. Shorter arrays use the ordinary flat representation. Plain single- and double-quoted strings bypass the escape parser. The existing grammar handles mixed arrays, comments, numeric suffixes, escapes and diagnostic traces. Apply this patch after `sjsonnet-combined.patch`, `sjsonnet-import-resolution.patch` and `sjsonnet-parse-frames.patch`. [Parser patch](sjsonnet-token-scan.patch)

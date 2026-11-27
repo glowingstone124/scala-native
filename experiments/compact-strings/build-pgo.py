@@ -117,6 +117,26 @@ def small_fixtures(work):
     return fixtures
 
 
+def literal_fixtures(work):
+    numbers = work / "numeric-data.jsonnet"
+    values = [str((i * 7877) % 2_000_003 if i % 5 else i % 128) for i in range(12000)]
+    numbers.write_text("local values = [" + ",".join(values) + "];\n" + """
+{
+  count: std.length(values),
+  boundary: values[4096],
+  sample: std.filter(function(value) value % 5 == 0, values[100:300]),
+  head: std.reverse(values[:40]),
+}
+""")
+    report = work / "generated-report.jsonnet"
+    rows = "".join(
+        f"  series {i % 40}, stage %(stage)s, worker %(worker)s, duration={i % 500}ms for node {i}\n"
+        for i in range(2500)
+    )
+    report.write_text("{ report: |||\n" + rows + "||| % {stage: 'test', worker: 'node-12'} }\n")
+    return [("numeric-data", [numbers]), ("generated-report", [report])]
+
+
 def train(executable, work, fixtures):
     profiles = []
     env = {key: value for key, value in os.environ.items() if not key.startswith("GC_")}
@@ -138,6 +158,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="destination for the stripped executable")
     parser.add_argument("--deployment-workloads", action="store_true",
                         help="also train with synthetic service deployments and build pipelines")
+    parser.add_argument("--literal-workloads", action="store_true",
+                        help="also train with generated integer arrays and a text report")
     args = parser.parse_args()
     native = args.native.resolve(strict=True)
     work = args.work.resolve()
@@ -190,6 +212,14 @@ def main():
         ]))
         merged = work / "mixed.profdata"
         subprocess.run(["xcrun", "llvm-profdata", "merge", "-o", merged, *profiles], check=True)
+    if args.literal_workloads:
+        literals = work / "literals"
+        literals.mkdir(exist_ok=True)
+        literal_profiles = train(instrumented, literals, literal_fixtures(literals))
+        expanded = work / "literal.profdata"
+        subprocess.run(["xcrun", "llvm-profdata", "merge", "-o", expanded, merged,
+                        *literal_profiles], check=True)
+        merged = expanded
     profile = "-fprofile-use=" + str(merged)
     executable = link("optimized", [profile], [profile, "-Wl,-order_file," + str(darwin_order)])
     shutil.copy2(executable, args.output)
