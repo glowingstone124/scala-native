@@ -1,0 +1,71 @@
+{
+  "fixture": "cpp_suite/large_string_template.jsonnet",
+  "reference_sha256": "81addfbe18b4c9f6ab313013c9d23e472efd5c024280bddfd58c2d3a450d1205",
+  "reference_bytes": 549674,
+  "seed": 37821,
+  "rounds": 32,
+  "executables": {
+    "stock": "sjsonnet-control",
+    "utf8": "sjsonnet-utf8-string",
+    "compact-ab": "sjsonnet-candidate",
+    "cli-ab": "sjsonnet-cli",
+    "linked-ab": "sjsonnet-cli-local-static",
+    "commix-unstripped-link": "sjsonnet-cli-tuned",
+    "commix": "sjsonnet-cli-tuned-local-static",
+    "immix": "sjsonnet-immix-local-static",
+    "shape": "sjsonnet-shape-local-static",
+    "pgo": "sjsonnet-compact-pgo"
+  },
+  "results": {
+    "stock": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "utf8": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "compact-ab": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "cli-ab": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "linked-ab": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "commix-unstripped-link": {
+      "matches": 22,
+      "different": 10,
+      "nonzero": 0
+    },
+    "commix": {
+      "matches": 19,
+      "different": 13,
+      "nonzero": 0
+    },
+    "immix": {
+      "matches": 32,
+      "different": 0,
+      "nonzero": 0
+    },
+    "shape": {
+      "matches": 20,
+      "different": 12,
+      "nonzero": 0
+    },
+    "pgo": {
+      "matches": 26,
+      "different": 6,
+      "nonzero": 0
+    }
+  }
+}

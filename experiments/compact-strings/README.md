@@ -4,7 +4,9 @@ On an Apple M3 Max, changing the Scala Native string representation lowered medi
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
-## Results
+## Original timing runs
+
+The tuned Commix timing below includes a case that later produced incorrect output in repeated runs. Its original win count and ratio are provisional.
 
 Each ratio is the geometric mean of the 33 per-case median CLI times divided by the corresponding jrsonnet median from the same run. A ratio below 1 favors sjsonnet. Wins count cases with a strictly lower median.
 
@@ -27,7 +29,7 @@ Each ratio is the geometric mean of the 33 per-case median CLI times divided by 
 | Tuned Immix | 160.5 |
 | jrsonnet | 124.5 |
 
-All measured sjsonnet variants in both timing runs matched the reference output byte for byte on all 35 cases. The JSON values from jrsonnet differed on `graalvm-ci` and `manifestTomlEx`. Both are present in the raw files and excluded from the 33-case aggregates.
+The single saved output check per sjsonnet variant in both timing runs matched the reference byte for byte on all 35 cases. Repeated checks below found a failure that these captures missed. The JSON values from jrsonnet differed on `graalvm-ci` and `manifestTomlEx`. Both are present in the raw files and excluded from the 33-case aggregates.
 
 ## Builds and measurements
 
@@ -55,4 +57,19 @@ python3 bench.py --resources "$SJSONNET/bench/resources" --realworld "$REALWORLD
   --rounds 20 --seed 113 --output /tmp/compact-tuned.json
 ```
 
-The initial profile-guided optimization (PGO) comparison stopped on `graalvm-ci` when the JSON key-reuse build exited with status 1. Its partial timing file does not establish a suite-wide result.
+## Repeated output checks
+
+The first profile-guided optimization (PGO) run stopped on `graalvm-ci` when the JSON key-reuse executable exited with status 1. A new 24-round comparison passed that case and stopped at `large_string_template` when the same executable returned zero but emitted different JSON. The follow-up below checked the full stdout hash from every invocation of the latter fixture, with 32 fresh processes per executable in shuffled order. [Per-build counts and reference digest](template-correctness.json)
+
+| Build | Correct outputs / 32 |
+| --- | ---: |
+| Stock, UTF-8 reference, early compact, early CLI, early CLI + link settings | 32 each |
+| Tuned Commix, original link | 22 |
+| Tuned Commix, restricted exports and static crypto | 19 |
+| Tuned Immix, restricted exports and static crypto | 32 |
+| Tuned Commix + JSON key reuse | 20 |
+| Tuned Commix + JSON key reuse + PGO | 26 |
+
+The early compact build used checked array access in `unitAt`. The tuned binaries also included a later character-access optimization and an updated deprecated `getBytes` overload. The repeated failures include a build that predates JSON key reuse and PGO. The reported PGO full-suite comparison remains incomplete.
+
+The Darwin profile build compiled the generated LLVM modules with instrumentation, ran four synthetic training programs three times each, merged the 12 profiles and used the resulting profile and a 1,544-symbol order file for the final link. The training inputs are embedded in the build script. [PGO build script](build-pgo.py)
