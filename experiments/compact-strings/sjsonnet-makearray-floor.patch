@@ -1,0 +1,334 @@
+diff --git a/sjsonnet/src/sjsonnet/Val.scala b/sjsonnet/src/sjsonnet/Val.scala
+index c52d5c6..e13ce09 100644
+--- a/sjsonnet/src/sjsonnet/Val.scala
++++ b/sjsonnet/src/sjsonnet/Val.scala
+@@ -1475,6 +1475,36 @@ object Val {
+     }
+   }
+ 
++  private final class FloorIndexArr(
++      pos0: Position,
++      size: Int,
++      multiplier: Int,
++      addend: Int,
++      divisor: Int,
++      private var call: Expr.ApplyBuiltin1,
++      private var ev: EvalScope)
++      extends LazyViewArr(pos0, size) {
++
++    protected def computeAt(index: Int): Val = {
++      val scope = ev
++      val expr = call
++      try {
++        scope.checkStackDepth(expr.pos, expr)
++        try {
++          val numerator = multiplier.toDouble * index + addend
++          Val.Num(expr.pos, math.floor(numerator / divisor))
++        } finally scope.decrementStackDepth()
++      } catch {
++        Error.withStackFrame(expr)(scope)
++      }
++    }
++
++    override protected def releaseCapturedState(): Unit = {
++      call = null
++      ev = null
++    }
++  }
++
+   /**
+    * Lazy range array representing the integer sequence [from, from+1, ..., from+size-1]. Separate
+    * subclass keeps the `rangeFrom` field out of regular `Arr` instances, saving ~9 bytes per
+@@ -1843,6 +1873,16 @@ object Val {
+         Arr(pos, result)
+       } else new MakeArrayArr(pos, size, func, indexPos, callPos, ev)
+ 
++    private[sjsonnet] def flooredLinearIndices(
++        pos: Position,
++        size: Int,
++        multiplier: Int,
++        addend: Int,
++        divisor: Int,
++        call: Expr.ApplyBuiltin1,
++        ev: EvalScope): Arr =
++      new FloorIndexArr(pos, size, multiplier, addend, divisor, call, ev)
++
+     /** Create a byte-backed array from raw bytes (e.g. base64DecodeBytes output). */
+     def fromBytes(pos: Position, bytes: Array[Byte]): Arr = new ByteArr(pos, bytes)
+ 
+diff --git a/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala b/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
+index ce27845..2f0dbae 100644
+--- a/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
++++ b/sjsonnet/src/sjsonnet/stdlib/ArrayModule.scala
+@@ -76,79 +76,114 @@ object ArrayModule extends AbstractFunctionModule {
+     sum
+   }
+ 
+-  private final val NoBytePattern = Long.MinValue
++  private final val NoLinearPattern = Long.MinValue
+   private final val MaxExactDoubleInt = 9007199254740991L
+ 
+-  @inline private def encodeBytePattern(multiplier: Int, addend: Int): Long =
++  @inline private def encodeLinearPattern(multiplier: Int, addend: Int): Long =
+     (multiplier.toLong << 32) | (addend.toLong & 0xffffffffL)
+ 
+-  @inline private def bytePatternMultiplier(pattern: Long): Int =
++  @inline private def patternMultiplier(pattern: Long): Int =
+     (pattern >>> 32).toInt
+ 
+-  @inline private def bytePatternAddend(pattern: Long): Int =
++  @inline private def patternAddend(pattern: Long): Int =
+     pattern.toInt
+ 
+   private def literalNonNegativeInt(expr: Expr): Int = expr match {
+     case n: Val.Num =>
+       val d = n.rawDouble
+-      if (d >= 0.0 && d.isWhole && d.isValidInt) d.toInt else -1
++      if (d.isValidInt && java.lang.Double.doubleToRawLongBits(d) >= 0L) d.toInt else -1
+     case _ => -1
+   }
+ 
+-  private def scaleBytePattern(pattern: Long, factor: Int): Long = {
+-    if (pattern == NoBytePattern || factor < 0) NoBytePattern
++  private def scaleLinearPattern(pattern: Long, factor: Int): Long = {
++    if (pattern == NoLinearPattern) NoLinearPattern
+     else {
+-      val multiplier = bytePatternMultiplier(pattern).toLong * factor.toLong
+-      val addend = bytePatternAddend(pattern).toLong * factor.toLong
++      val multiplier = patternMultiplier(pattern).toLong * factor
++      val addend = patternAddend(pattern).toLong * factor
+       if (multiplier <= Int.MaxValue && addend <= Int.MaxValue)
+-        encodeBytePattern(multiplier.toInt, addend.toInt)
+-      else NoBytePattern
++        encodeLinearPattern(multiplier.toInt, addend.toInt)
++      else NoLinearPattern
+     }
+   }
+ 
+-  private def addBytePattern(pattern: Long, addend: Int): Long = {
+-    if (pattern == NoBytePattern || addend < 0) NoBytePattern
++  private def addLinearPattern(pattern: Long, addend: Int): Long = {
++    if (pattern == NoLinearPattern) NoLinearPattern
+     else {
+-      val newAddend = bytePatternAddend(pattern).toLong + addend.toLong
++      val newAddend = patternAddend(pattern).toLong + addend
+       if (newAddend <= Int.MaxValue)
+-        encodeBytePattern(bytePatternMultiplier(pattern), newAddend.toInt)
+-      else NoBytePattern
++        encodeLinearPattern(patternMultiplier(pattern), newAddend.toInt)
++      else NoLinearPattern
+     }
+   }
+ 
+-  private def linearBytePattern(expr: Expr, paramIdx: Int): Long = expr match {
+-    case id: Expr.ValidId if id.nameIdx == paramIdx =>
+-      encodeBytePattern(1, 0)
+-    case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_*, rhs) =>
+-      val factor = literalNonNegativeInt(rhs)
+-      if (factor >= 0) scaleBytePattern(linearBytePattern(lhs, paramIdx), factor)
+-      else {
+-        val lhsFactor = literalNonNegativeInt(lhs)
+-        if (lhsFactor >= 0) scaleBytePattern(linearBytePattern(rhs, paramIdx), lhsFactor)
+-        else NoBytePattern
+-      }
+-    case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_+, rhs) =>
+-      val rhsAddend = literalNonNegativeInt(rhs)
+-      if (rhsAddend >= 0) addBytePattern(linearBytePattern(lhs, paramIdx), rhsAddend)
+-      else {
+-        val lhsAddend = literalNonNegativeInt(lhs)
+-        if (lhsAddend >= 0) addBytePattern(linearBytePattern(rhs, paramIdx), lhsAddend)
+-        else NoBytePattern
+-      }
+-    case _ => NoBytePattern
++  private def linearIndexPattern(expr: Expr, paramIdx: Int, maxIndex: Int): Long = {
++    val pattern = expr match {
++      case id: Expr.ValidId if id.nameIdx == paramIdx =>
++        encodeLinearPattern(1, 0)
++      case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_*, rhs) =>
++        val factor = literalNonNegativeInt(rhs)
++        if (factor >= 0) scaleLinearPattern(linearIndexPattern(lhs, paramIdx, maxIndex), factor)
++        else {
++          val lhsFactor = literalNonNegativeInt(lhs)
++          if (lhsFactor >= 0)
++            scaleLinearPattern(linearIndexPattern(rhs, paramIdx, maxIndex), lhsFactor)
++          else NoLinearPattern
++        }
++      case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_+, rhs) =>
++        val addend = literalNonNegativeInt(rhs)
++        if (addend >= 0) addLinearPattern(linearIndexPattern(lhs, paramIdx, maxIndex), addend)
++        else {
++          val lhsAddend = literalNonNegativeInt(lhs)
++          if (lhsAddend >= 0)
++            addLinearPattern(linearIndexPattern(rhs, paramIdx, maxIndex), lhsAddend)
++          else NoLinearPattern
++        }
++      case _ => NoLinearPattern
++    }
++    // Check every intermediate expression over the full index domain before regrouping.
++    if (
++      pattern != NoLinearPattern &&
++      patternMultiplier(pattern).toLong * maxIndex + patternAddend(pattern) <= MaxExactDoubleInt
++    ) pattern
++    else NoLinearPattern
+   }
+ 
+-  private def linearMod256BytePattern(body: Expr, paramIdx: Int, size: Int): Long = body match {
++  private def tryMakeIndexedArray(
++      body: Expr,
++      paramIdx: Int,
++      size: Int,
++      pos: Position,
++      ev: EvalScope): Val.Arr = body match {
++    case literal: Val.Literal => Val.Arr.constant(pos, size, literal)
+     case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_%, rhs) if literalNonNegativeInt(rhs) == 256 =>
+-      val pattern = linearBytePattern(lhs, paramIdx)
+-      if (pattern == NoBytePattern) NoBytePattern
+-      else {
+-        val multiplier = bytePatternMultiplier(pattern).toLong
+-        val addend = bytePatternAddend(pattern).toLong
+-        val maxInput = if (size <= 0) addend else multiplier * (size.toLong - 1L) + addend
+-        if (maxInput <= MaxExactDoubleInt) pattern else NoBytePattern
++      val pattern = linearIndexPattern(lhs, paramIdx, size - 1)
++      if (pattern == NoLinearPattern) null
++      else Val.Arr.linearModBytes(pos, size, patternMultiplier(pattern), patternAddend(pattern))
++    case call: Expr.ApplyBuiltin1 if (call.func eq MathModule.Floor) && size >= 64 =>
++      call.a1 match {
++        case Expr.BinaryOp(_, lhs, Expr.BinaryOp.OP_/, rhs) =>
++          val divisor = literalNonNegativeInt(rhs)
++          val pattern =
++            if (divisor > 0) linearIndexPattern(lhs, paramIdx, size - 1)
++            else NoLinearPattern
++          if (pattern == NoLinearPattern) null
++          else
++            ev match {
++              case evaluator: Evaluator if evaluator.profiler == null =>
++                Val.Arr.flooredLinearIndices(
++                  pos,
++                  size,
++                  patternMultiplier(pattern),
++                  patternAddend(pattern),
++                  divisor,
++                  call,
++                  ev
++                )
++              case _ => null
++            }
++        case _ => null
+       }
+-    case _ => NoBytePattern
++    case _ => null
+   }
+ 
+   private def removeAtView(arr: Val.Arr, removeIdx: Int): Val.Arr = {
+@@ -1277,24 +1312,11 @@ object ArrayModule extends AbstractFunctionModule {
+      */
+     builtin("makeArray", "sz", "func") { (pos, ev, size: Val, func: Val.Func) =>
+       val sz = size.cast[Val.Num].asPositiveInt
+-      val body = func.bodyExpr
+-      val bytePattern =
+-        if (func.params.names.length == 1 && body != null)
+-          linearMod256BytePattern(body, func.defSiteValScope.length, sz)
+-        else NoBytePattern
+-      if (bytePattern != NoBytePattern) {
+-        Val.Arr.linearModBytes(
+-          pos,
+-          sz,
+-          bytePatternMultiplier(bytePattern),
+-          bytePatternAddend(bytePattern)
+-        )
+-      } else if (func.params.names.length == 1 && body != null && body.isInstanceOf[Val.Literal]) {
+-        // Function body is a constant (e.g. `function(_) 'x'`).
+-        Val.Arr.constant(pos, sz, body.asInstanceOf[Val])
+-      } else {
+-        Val.Arr.makeArray(pos, sz, func, pos, pos.noOffset, ev)
+-      }
++      val indexed =
++        if (sz > 0 && func.params.names.length == 1)
++          tryMakeIndexedArray(func.bodyExpr, func.defSiteValScope.length, sz, pos, ev)
++        else null
++      if (indexed != null) indexed else Val.Arr.makeArray(pos, sz, func, pos, pos.noOffset, ev)
+     },
+     /**
+      * [[https://jsonnet.org/ref/stdlib.html#std-contains std.contains(arr, elem)]].
+diff --git a/sjsonnet/src/sjsonnet/stdlib/MathModule.scala b/sjsonnet/src/sjsonnet/stdlib/MathModule.scala
+index 8ec4325..c1e7ce9 100644
+--- a/sjsonnet/src/sjsonnet/stdlib/MathModule.scala
++++ b/sjsonnet/src/sjsonnet/stdlib/MathModule.scala
+@@ -46,6 +46,11 @@ import sjsonnet.functions.AbstractFunctionModule
+ object MathModule extends AbstractFunctionModule {
+   def name = "math"
+ 
++  private[stdlib] object Floor extends Val.Builtin1("floor", "x") {
++    def evalRhs(x: Eval, ev: EvalScope, pos: Position): Val =
++      Val.Num(pos, math.floor(x.value.asDouble))
++  }
++
+   private object Clamp extends Val.Builtin3("clamp", "x", "minVal", "maxVal") {
+     private def applyClamp(
+         x: Eval,
+@@ -303,9 +308,7 @@ object MathModule extends AbstractFunctionModule {
+      *
+      * The official docs list std.floor(x) as a mathematical function.
+      */
+-    builtin("floor", "x") { (pos, ev, x: Double) =>
+-      math.floor(x)
+-    },
++    builtin(Floor),
+     /**
+      * [[https://jsonnet.org/ref/stdlib.html#math std.round(x)]].
+      *
+diff --git a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+index 45f78d5..a7bafef 100644
+--- a/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
++++ b/sjsonnet/test/src/sjsonnet/EvaluatorTests.scala
+@@ -760,6 +760,50 @@ object EvaluatorTests extends TestSuite {
+         traces.map(_.split(' ').last) ==> Vector("a0", "b0", "a1", "b1")
+       }
+     }
++    test("makeArrayFloor") {
++      test("matchesGenericCallback") {
++        for (size <- Seq(0, 63, 64, 2000)) {
++          val source =
++            s"""local a = std.makeArray($size, function(i) std.floor(x=(2 + (i + 3) * 5) / 3));
++               |local b = std.makeArray($size, function(i)
++               |  if i >= 0 then std.floor((2 + (i + 3) * 5) / 3) else error 'invalid index');
++               |[a == b, std.reverse(a) == std.reverse(b)]""".stripMargin
++          eval(source) ==> ujson.Arr(true, true)
++        }
++      }
++      test("preservesFallbackArithmetic") {
++        eval(
++          "std.makeArray(4194309, function(i) std.floor((((i * 2147483647) + 1) + 1) / 2))[4194308]"
++        ) ==> ujson.Num(4503603920240638d)
++        eval(
++          "std.atan2(std.makeArray(64, function(i) std.floor((i * -0.0) / 2))[1], -1) < 0"
++        ) ==> ujson.True
++        eval(
++          """local make = std.makeArray;
++            |local std = { floor(x): x + 100 };
++            |make(64, function(i) std.floor((i + 2) / 2))[1]""".stripMargin
++        ) ==> ujson.Num(101.5)
++        eval(
++          "local j = 1; std.makeArray(64, function(i) std.floor((j + 2) / 2))[5]"
++        ) ==> ujson.Num(1)
++      }
++      test("preservesLazyErrorsAndCachedValues") {
++        val badArray = "local a = std.makeArray(64, function(i) std.floor(i / 0)); "
++        eval(badArray + "std.length(a)") ==> ujson.Num(64)
++        assert(evalErr(badArray + "a[1]").contains("Division by zero."))
++
++        val array = "local a = std.makeArray(64, function(i) std.floor((i + 2) / 2)); "
++        val recurse = "local f(n) = if n == 0 then a[3] else 0 + f(n - 1); "
++        assert(
++          evalErr(array + recurse + "if std.length(a) == 64 then f(1)", maxStack = 2)
++            .contains("Max stack frames exceeded.")
++        )
++        eval(
++          array + recurse + "if a[3] == 2 then f(1)",
++          maxStack = 2
++        ) ==> ujson.Num(2)
++      }
++    }
+     test("identityFunctionTraces") {
+       // Issue #815: the identity-elision fast paths must force the argument exactly as a normal
+       // call would — no dropped or duplicated side effects (traces).

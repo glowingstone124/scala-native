@@ -2,6 +2,27 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Indexed arithmetic in `std.makeArray`
+
+Apply the patch after `sjsonnet-array-value-compare.patch`. For arrays of at least 64 elements, the evaluator can compute `std.floor((a * i + b) / d)` directly at the requested index. It matches the resolved standard-library builtin and checks that the numerator's integer operations are exact throughout the index range. The view caches forced elements and preserves the stack-limit check on their first evaluation. With expression profiling enabled, the ordinary callback path records each call. [Patch](sjsonnet-makearray-floor.patch)
+
+| Workload | Previous Immix build | Indexed arithmetic | jrsonnet 0.5.0-pre98 |
+| --- | ---: | ---: | ---: |
+| `bench.06` | 4.219 ms / 5.62 MiB | 4.110 ms / 5.23 MiB | 4.069 ms / 3.58 MiB |
+| Sum 2,000 generated values | 4.496 ms / 5.22 MiB | 4.241 ms / 4.80 MiB | 4.036 ms / 3.22 MiB |
+| Sum 200,000 generated values | 20.416 ms / 48.50 MiB | 6.471 ms / 12.78 MiB | 58.024 ms / 9.33 MiB |
+
+The focused comparison uses 20 interleaved fresh processes and five separate peak RSS samples per engine and case on Apple M3 Max. Both sjsonnet builds use release-full, full LTO, literal PGO and a 96 MiB initial Immix heap. In a separate diagnostic run of `bench.06`, the evaluator's builtin-call count fell from 2,024 to 24 and its thunk count from 2,020 to 20. [Focused timings and inputs](makearray-floor-micro-8131.json)
+
+| Full-suite seed | Previous wins | New wins | Previous time / jrsonnet | New time / jrsonnet |
+| --- | ---: | ---: | ---: | ---: |
+| 4681 | 17/33 | 17/33 | 0.794 | 0.792 |
+| 9727 | 17/33 | 16/33 | 0.795 | 0.792 |
+
+Each full run uses 20 interleaved fresh processes per engine and fixture. Both sjsonnet builds matched stdout on all 35 fixtures. The aggregate uses the 33 fixtures with equivalent JSON across all three engines and the geometric mean of their median time ratios. The candidate's `bench.06` medians were 5.696 and 5.442 ms, against 5.726 and 5.498 ms for the previous build and 5.563 and 5.277 ms for jrsonnet. [Seed 4681](makearray-floor-4681.json) · [Seed 9727](makearray-floor-9727.json)
+
+Scala 3.3.8 passed 692 JVM and 590 Native tests. The PGO executable matched 300 repeated reference outputs byte for byte and passed 20 CLI parity checks. The nine application patches applied in order to sjsonnet at `63734a0` and reproduced the tested Scala sources. [PGO output checks](engine-makearray-floor-immix-pgo-96m-verified.json)
+
 ## Lazy `std.makeArray` and array equality
 
 Apply the [array equality patch](sjsonnet-array-value-compare.patch) after `sjsonnet-merged-ranges.patch`. For nonconstant callbacks, `std.makeArray` uses the existing lazy view starting at 64 elements. When both arrays are lazy or pure indexed views, equality reads values directly. It forces the left and right values in order and stops at the first difference. The new test covers callback order, cached results and short-circuiting on both sides of the threshold.
