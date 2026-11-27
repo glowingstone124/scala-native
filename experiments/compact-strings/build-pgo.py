@@ -10,7 +10,96 @@ import shutil
 import subprocess
 
 
-def train(executable, work):
+def deployment_fixture(root):
+    libraries = root / 'lib'
+    libraries.mkdir(exist_ok=True)
+    (root / 'services.json').write_text(json.dumps([
+        {'name': f'service-{i}', 'replicas': 1 + i % 3, 'port': 8000 + i % 90,
+         'zone': ['alpha', 'beta', 'gamma'][i % 3], 'priority': i % 7}
+        for i in range(144)
+    ]))
+    sources = []
+    for index, image in enumerate(
+        ('gateway', 'cache', 'postgres', 'collector', 'api', 'router', 'worker', 'dashboard')
+    ):
+        library = libraries / f'{image}.libsonnet'
+        library.write_text('''
+{
+  deployment(name, zone, replicas, port, priority): {
+    apiVersion: 'apps/v1',
+    kind: 'Deployment',
+    metadata: {
+      name: name,
+      labels: { name: name, zone: zone } + { priority: std.toString(priority) },
+    },
+    spec: {
+      replicas: replicas,
+      selector: { matchLabels: { name: name } },
+      template: {
+        metadata: { labels: { name: name, zone: zone } },
+        spec: {
+          containers: [
+            { name: name, image: self.name + ':3', ports: [{ containerPort: port }] },
+          ],
+        },
+      },
+    },
+  },
+  service(name, zone, port): {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: { name: name, labels: { zone: zone } },
+    spec: { selector: { name: name }, ports: [{ protocol: 'TCP', port: port }] },
+  },
+  family: ''' + json.dumps(image) + ''',
+  index: ''' + str(index) + ''',
+}
+''')
+        sources.append(f'import "{library.name}"')
+    entry = root / 'deployments.jsonnet'
+    entry.write_text('local plugins = [' + ', '.join(sources) + '];\n' + '''
+local services = import 'services.json';
+local make(p, s) =
+  local name = p.family + '-' + s.name;
+  local defaults = { enabled: true, replicas: 1, namespace: 'default' };
+  local overrides = defaults + { replicas: s.replicas, namespace: s.zone };
+  {
+    [name + '-deployment']: p.deployment(name, s.zone, overrides.replicas, s.port, s.priority)
+      + { metadata+: { namespace: overrides.namespace } },
+    [name + '-service']: p.service(name, s.zone, s.port)
+      + { metadata+: { namespace: overrides.namespace } },
+  };
+std.foldl(function(a, b) a + b, [
+  make(p, s) for s in services for p in plugins
+  if s.priority == p.index % 7
+], {})
+''')
+    return ['-J', libraries, entry]
+
+
+def pipeline_fixture(root):
+    entry = root / 'pipeline.jsonnet'
+    entry.write_text('''
+local config = import 'services.json';
+local stages = ['compile', 'test', 'verify', 'publish'];
+local buildStage(stage, entries) = {
+  [entry.name + '-' + stage]: {
+    stage: stage,
+    variables: { PORT: std.toString(entry.port), ZONE: entry.zone },
+    script: ['echo ' + stage, 'run ' + entry.name + ' --replicas=' + entry.replicas],
+    artifacts: if stage == 'test' then { paths: ['reports/' + entry.name] } else {},
+  }
+  for entry in entries
+};
+std.foldl(function(a, b) a + b, [
+  buildStage(stage, std.filter(function(entry) entry.priority > 1, config))
+  for stage in stages
+], {})
+''')
+    return [entry]
+
+
+def small_fixtures(work):
     programs = {
         "service": '{ service: { name: "catalog", ports: [8000, 8001], enabled: true }, message: "café" }',
         "functional": 'local r = std.range(1,160); {evens: [x for x in r if x % 2 == 0], total: std.foldl(function(a,b) a+b,r,0)}',
@@ -20,15 +109,23 @@ def train(executable, work):
     records = [{"name": f"pod-{i}", "labels": {"tier": "web", "region": "west"}, "values": [1, 2, 3]}
                for i in range(60)]
     (work / "train-data.json").write_text(json.dumps(records))
-    profiles = []
+    fixtures = []
     for name, source in programs.items():
         path = work / (name + ".jsonnet")
         path.write_text(source + "\n")
+        fixtures.append((name, [path]))
+    return fixtures
+
+
+def train(executable, work, fixtures):
+    profiles = []
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GC_")}
+    for name, args in fixtures:
         for i in range(3):
             profile = work / f"{name}-{i}.profraw"
             profile.unlink(missing_ok=True)
-            env = {**os.environ, "LLVM_PROFILE_FILE": str(profile)}
-            subprocess.run([executable, path], env=env, stdout=subprocess.DEVNULL, check=True)
+            subprocess.run([executable, *args], env=env | {"LLVM_PROFILE_FILE": str(profile)},
+                           stdout=subprocess.DEVNULL, check=True, timeout=60)
             profiles.append(profile)
     return profiles
 
@@ -39,6 +136,8 @@ def main():
     parser.add_argument("--work", type=Path, required=True, help="scratch directory for objects and profiles")
     parser.add_argument("--libcrypto", type=Path, required=True, help="path to Darwin libcrypto.a")
     parser.add_argument("--output", type=Path, required=True, help="destination for the stripped executable")
+    parser.add_argument("--deployment-workloads", action="store_true",
+                        help="also train with synthetic service deployments and build pipelines")
     args = parser.parse_args()
     native = args.native.resolve(strict=True)
     work = args.work.resolve()
@@ -74,7 +173,7 @@ def main():
 
     instrument_flags = ["-fprofile-generate", "-ftemporal-profile"]
     instrumented = link("instrumented", instrument_flags, instrument_flags)
-    profiles = train(instrumented, work)
+    profiles = train(instrumented, work, small_fixtures(work))
     merged = work / "merged.profdata"
     subprocess.run(["xcrun", "llvm-profdata", "merge", "-o", merged, *profiles], check=True)
     order = work / "order.txt"
@@ -82,6 +181,15 @@ def main():
     darwin_order = work / "order.darwin"
     # Mach-O prefixes external symbols with an underscore.
     darwin_order.write_text("".join("_" + name + "\n" for name in order.read_text().splitlines() if name))
+    if args.deployment_workloads:
+        extended = work / "deployments"
+        extended.mkdir(exist_ok=True)
+        profiles.extend(train(instrumented, extended, [
+            ("deployments", deployment_fixture(extended)),
+            ("pipeline", pipeline_fixture(extended)),
+        ]))
+        merged = work / "mixed.profdata"
+        subprocess.run(["xcrun", "llvm-profdata", "merge", "-o", merged, *profiles], check=True)
     profile = "-fprofile-use=" + str(merged)
     executable = link("optimized", [profile], [profile, "-Wl,-order_file," + str(darwin_order)])
     shutil.copy2(executable, args.output)

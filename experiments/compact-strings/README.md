@@ -2,6 +2,25 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Import resolution and deployment profiles
+
+The import patch parses each name once and checks candidate files in priority order. Regular imports stop at the first eligible file. Debug mode still reports the full candidate list. Apply this patch after `sjsonnet-combined.patch`. [Import resolution patch](sjsonnet-import-resolution.patch)
+
+The extended PGO profile adds two synthetic programs for service deployments and build pipelines. The four original programs still supply the Darwin symbol order. All 35 timing fixtures were held out from profile training. Each cell lists the two interleaved runs, with 20 fresh CLI invocations per fixture and executable. The aggregates cover the 33 fixtures with equivalent JSON values across engines.
+
+| Build | Wins vs jrsonnet | Geometric mean time / jrsonnet | kube-prometheus (ms) |
+| --- | ---: | ---: | ---: |
+| Combined PGO | 15/33, 15/33 | 0.835, 0.836 | 93.916, 96.690 |
+| Import resolution with the original PGO profile | 15/33, 15/33 | 0.837, 0.841 | 91.368, 94.533 |
+| Import resolution with the extended PGO profile | 15/33, 15/33 | 0.829, 0.826 | 90.719, 92.683 |
+| jrsonnet 0.5.0-pre98 | — | 1.000, 1.000 | 87.431, 91.685 |
+
+[Timing seed 7159](mixed-7159.json) · [Timing seed 6343](mixed-6343.json)
+
+On Scala 3.3.8 the import patch passed 681 JVM tests and 580 Native tests through Mill. The Native tests used an arm64 JDK 21 and the host OpenSSL archive. Each measured import executable also matched the reference byte for byte on all 300 repeated runs and matched the 20 CLI parity cases. [Import output checks](engine-resolve-verified.json) · [Original PGO output checks](engine-resolve-pgo-verified.json) · [Extended PGO output checks](engine-resolve-pgo-deployments-verified.json)
+
+Pass `--deployment-workloads` to the Darwin PGO build script to generate and train on both additional programs. [PGO build script](build-pgo.py)
+
 ## Combined application and runtime changes
 
 The runtime scans compact bytes for ASCII a machine word at a time and uses the fast path for both UTF-8 and US-ASCII. The combined sjsonnet patch calls the existing OpenSSL dependency directly for five message digests, computes function metadata on demand, batches escapes in long rendered strings, reuses decoded tokens and ordered field layouts in JSON imports, and encodes Base64 into its output array. The native linker detected no reachable Java thread creation after the digest change and omitted support for Java threads in the CLI binary. Commix still uses its own GC threads. [Patch for sjsonnet at 63734a0](sjsonnet-combined.patch)

@@ -1,0 +1,95 @@
+diff --git a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+index 74f9f01..9595a09 100644
+--- a/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
++++ b/sjsonnet/src-jvm-native/sjsonnet/SjsonnetMainBase.scala
+@@ -32,43 +32,56 @@ object SjsonnetMainBase {
+       allowedInputs: Option[Set[os.Path]] = None,
+       debugImporter: Boolean = false)
+       extends Importer {
+-    def resolve(docBase: Path, importName: String): Option[Path] =
+-      (docBase +: searchRoots0)
+-        .flatMap(base =>
+-          os.FilePath(importName) match {
+-            case r: os.SubPath => Some(base.asInstanceOf[OsPath].p / r)
+-            case r: os.RelPath =>
+-              if (r.ups > base.segmentCount()) None
+-              else Some(base.asInstanceOf[OsPath].p / r)
+-            case a: os.Path => Some(a)
+-          }
+-        )
+-        .filter(p => {
+-          val allowed = allowedInputs.fold(true)(_(p))
+-          if (debugImporter) {
+-            if (allowed) System.err.println(s"[import $importName] candidate $p")
+-            else
+-              System.err.println(
+-                s"[import $importName] excluded $p because it's not in $allowedInputs"
+-              )
+-          }
+-          allowed
+-        })
+-        .find(os.isFile(_))
+-        .orElse({
+-          if (debugImporter) {
+-            System.err.println(s"[import $importName] none of the candidates exist")
+-          }
+-          None
+-        })
+-        .flatMap(p => {
+-          if (debugImporter) {
++    def resolve(docBase: Path, importName: String): Option[Path] = {
++      val parsed = os.FilePath(importName)
++      def candidate(base: Path): os.Path = parsed match {
++        case r: os.SubPath => base.asInstanceOf[OsPath].p / r
++        case r: os.RelPath =>
++          if (r.ups > base.segmentCount()) null
++          else base.asInstanceOf[OsPath].p / r
++        case a: os.Path => a
++      }
++
++      def isAllowed(path: os.Path): Boolean =
++        allowedInputs.forall(_.contains(path))
++
++      if (!debugImporter) {
++        val local = candidate(docBase)
++        if (local != null && isAllowed(local) && os.isFile(local)) return Some(OsPath(local))
++        if (parsed.isInstanceOf[os.Path]) return None
++
++        val roots = searchRoots0.iterator
++        while (roots.hasNext) {
++          val path = candidate(roots.next())
++          if (path != null && isAllowed(path) && os.isFile(path)) return Some(OsPath(path))
++        }
++        None
++      } else {
++        val candidates = (docBase +: searchRoots0).flatMap { base =>
++          val path = candidate(base)
++          if (path == null) None
++          else if (isAllowed(path)) {
++            System.err.println(s"[import $importName] candidate $path")
++            Some(path)
++          } else {
+             System.err.println(
+-              s"[import $importName] $p is selected as it exists and is not a directory"
++              s"[import $importName] excluded $path because it's not in $allowedInputs"
+             )
++            None
+           }
+-          Some(OsPath(p))
+-        })
++        }
++        candidates.find(os.isFile(_)) match {
++          case Some(path) =>
++            System.err.println(
++              s"[import $importName] $path is selected as it exists and is not a directory"
++            )
++            Some(OsPath(path))
++          case None =>
++            System.err.println(s"[import $importName] none of the candidates exist")
++            None
++        }
++      }
++    }
+ 
+     def read(path: Path, binaryData: Boolean): Option[ResolvedFile] = {
+       readPath(path, binaryData, debugImporter)
