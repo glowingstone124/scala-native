@@ -1,0 +1,74 @@
+diff --git a/javalib/src/main/scala/java/lang/String.scala b/javalib/src/main/scala/java/lang/String.scala
+--- a/javalib/src/main/scala/java/lang/String.scala
++++ b/javalib/src/main/scala/java/lang/String.scala
+@@ -1804,12 +1804,44 @@
+     new Formatter(loc).format(fmt, args).toString()
+ 
+   def join(delimiter: CharSequence, elements: Array[CharSequence]): String = {
+-    val sj = new StringJoiner(delimiter)
+-
+-    for (j <- 0 until elements.length)
+-      sj.add(elements(j))
+-
+-    sj.toString()
++    val separator = string2_string(delimiter.toString())
++    val separatorLength = separator.count
++    val size = elements.length
++    if (size == 0) return ""
++
++    val strings = new Array[_String](size)
++    var length = (size - 1).toLong * separatorLength
++    var encoding: scala.Byte = if (size > 1) separator.coder else 0
++    var i = 0
++    while (i < size) {
++      val element = elements(i)
++      val text = if (element == null) null else element.toString()
++      val str = string2_string(if (text == null) "null" else text)
++      strings(i) = str
++      encoding = (encoding | str.coder).toByte
++      length += str.count
++      i += 1
++    }
++    if (length == 0) return ""
++    if (length > (Int.MaxValue >> encoding)) throw new OutOfMemoryError()
++    if (size == 1) return strings(0)
++
++    val bytes = allocateBytes(length.toInt, encoding)
++    var offset = 0
++    i = 0
++    while (i < size) {
++      if (i != 0 && separatorLength != 0) {
++        separator.copyToBytes(bytes, offset, encoding)
++        offset += separatorLength
++      }
++      val str = strings(i)
++      if (str.count != 0) {
++        str.copyToBytes(bytes, offset, encoding)
++        offset += str.count
++      }
++      i += 1
++    }
++    new _String(0, offset, bytes, encoding)
+   }
+ 
+   def join(
+diff --git a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
+--- a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
++++ b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/lang/StringTest.scala
+@@ -1204,6 +1204,16 @@
+     )
+   }
+ 
++  @Test def joinVarargsWithSlicesAndNulls(): Unit = {
++    val latin = "prefix-café-suffix".substring(7, 11)
++    val wide = "prefix-水😀-suffix".substring(7, 10)
++    val mutable = new java.lang.StringBuilder("builder")
++    assertEquals("café,,null,builder", String.join(",", latin, "", null, mutable))
++    assertEquals("café水水😀水", String.join("水", latin, wide, ""))
++    assertEquals("café", String.join("水", latin))
++    assertEquals("", String.join("水"))
++  }
++
+   @Test def joinIterable(): Unit = {
+     val strings = new java.util.ArrayList[String](3)
+     strings.add("zeta")

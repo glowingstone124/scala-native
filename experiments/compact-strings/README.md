@@ -2,6 +2,24 @@
 
 The prototype stores Latin-1 in one byte per UTF-16 code unit and other strings in two little-endian bytes per unit. Substrings share storage and retain code-unit offsets and lengths. The runtime commit includes the class library, literal lowering, Interflow, the Immix/Commix class-name reader, the LLDB formatter and regression tests.
 
+## Compact String.join for large templates
+
+The Scala Native patch resolves the output encoding and length up front, then copies each input into the final byte array. For a template with at least 16 Ki UTF-16 code units of static text and repeated uses of a single named slot, the sjsonnet Native formatter passes slices of the template and the replacement to `String.join`. JVM and Scala.js use the existing character-array formatter. Apply the runtime patch at the Scala Native repository root and the application patch after `sjsonnet-constant-array-render.patch`. [Scala Native patch](scala-native-compact-join.patch) · [sjsonnet patch](sjsonnet-compact-format-join.patch)
+
+| Seed | Constant array wins | Compact join wins | Constant array time / jrsonnet | Compact join time / jrsonnet |
+| --- | ---: | ---: | ---: | ---: |
+| 18763 | 17/34 | 18/34 | 0.797 | 0.792 |
+| 46841 | 19/34 | 18/34 | 0.793 | 0.790 |
+
+| Seed | Large template with constant arrays | Large template with compact join | Large template with jrsonnet |
+| --- | ---: | ---: | ---: |
+| 18763 | 8.167 ms | 7.341 ms | 6.242 ms |
+| 46841 | 7.535 ms | 6.750 ms | 5.590 ms |
+
+Each run measured 30 interleaved fresh processes per fixture and engine on the Apple M3 Max. Both sjsonnet builds used the same synthetic PGO workloads, release-full, full LTO and an initial Immix heap of 96 MiB. The ratios are geometric means of the per-fixture median time ratios for the 34 fixtures with equivalent JSON values. Both sjsonnet binaries produced identical stdout on all 35 fixtures. The compact-join build led on `member` by 0.014 ms in each run. [Seed 18763](compact-format-native-18763.json) · [Seed 46841](compact-format-native-46841.json)
+
+Scala Native passed 97 focused String tests with one ignored. Scala 3.3.8 passed 694 sjsonnet JVM tests, 592 Native tests and five focused Scala.js format tests. The compact-join CLI matched 300 repeated stdout checks and 20 command-line cases. [Repeated output checks](engine-compact-format-native-immix-pgo-96m-verified.json)
+
 ## Constant array comprehensions and batched JSON output
 
 A single-generator comprehension with a scalar literal body can store the length and repeated value in a constant array view. The evaluator still checks the source expression and leaves its elements lazy. The byte renderer encodes a repeated scalar once and emits bounded batches of the value and separators. Apply the companion patch after `sjsonnet-inline-inheritance.patch`. [Constant array patch](sjsonnet-constant-array-render.patch)

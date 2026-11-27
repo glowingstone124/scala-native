@@ -1,0 +1,116 @@
+diff --git a/sjsonnet/src-js/sjsonnet/Platform.scala b/sjsonnet/src-js/sjsonnet/Platform.scala
+index da8a92e..c138896 100644
+--- a/sjsonnet/src-js/sjsonnet/Platform.scala
++++ b/sjsonnet/src-js/sjsonnet/Platform.scala
+@@ -101,6 +101,11 @@ object Platform {
+     }
+   }
+ 
++  private[sjsonnet] def formatLargeSingleLabelTemplate(
++      parsed: Format.RuntimeFormat,
++      value: String): String =
++    Format.formatSingleLabelChars(parsed, value)
++
+   // Used only for strings already proven ASCII-safe; copies low bytes without allocation.
+   @inline def copyAsciiStringToBytes(s: String, dst: Array[Byte], dstPos: Int): Unit = {
+     var i = 0
+diff --git a/sjsonnet/src-jvm/sjsonnet/Platform.scala b/sjsonnet/src-jvm/sjsonnet/Platform.scala
+index 039b46f..97b5a86 100644
+--- a/sjsonnet/src-jvm/sjsonnet/Platform.scala
++++ b/sjsonnet/src-jvm/sjsonnet/Platform.scala
+@@ -42,6 +42,11 @@ object Platform {
+   def repeatString(s: String, count: Int): String =
+     if (count <= 0) "" else s.repeat(count)
+ 
++  private[sjsonnet] def formatLargeSingleLabelTemplate(
++      parsed: Format.RuntimeFormat,
++      value: String): String =
++    Format.formatSingleLabelChars(parsed, value)
++
+   // Used only for strings already proven ASCII-safe; copies low bytes without allocation.
+   @inline
+   @nowarn("cat=deprecation")
+diff --git a/sjsonnet/src-native/sjsonnet/Platform.scala b/sjsonnet/src-native/sjsonnet/Platform.scala
+index 38f3b43..46409b5 100644
+--- a/sjsonnet/src-native/sjsonnet/Platform.scala
++++ b/sjsonnet/src-native/sjsonnet/Platform.scala
+@@ -49,6 +49,22 @@ object Platform {
+     }
+   }
+ 
++  private[sjsonnet] def formatLargeSingleLabelTemplate(
++      parsed: Format.RuntimeFormat,
++      value: String): String = {
++    val count = parsed.specBits.length
++    val source = parsed.source
++    val parts = new Array[CharSequence](1 + count * 2)
++    parts(0) = source.substring(parsed.leadingStart, parsed.leadingEnd)
++    var i = 0
++    while (i < count) {
++      parts(1 + i * 2) = value
++      parts(2 + i * 2) = source.substring(parsed.literalStarts(i), parsed.literalEnds(i))
++      i += 1
++    }
++    String.join("", parts*)
++  }
++
+   // Used only for strings already proven ASCII-safe; copies low bytes without allocation.
+   @inline
+   @nowarn("cat=deprecation")
+diff --git a/sjsonnet/src/sjsonnet/Format.scala b/sjsonnet/src/sjsonnet/Format.scala
+index c464fda..916043f 100644
+--- a/sjsonnet/src/sjsonnet/Format.scala
++++ b/sjsonnet/src/sjsonnet/Format.scala
+@@ -956,20 +956,21 @@ object Format {
+     if (resultAsciiSafe) Val.Str.asciiSafe(pos, resultStr) else Val.Str(pos, resultStr)
+   }
+ 
+-  /**
+-   * Direct char-array construction for single-label format strings. Avoids StringBuilder entirely
+-   * by pre-computing the exact output length and copying regions via String.getChars. Eliminates
+-   * the StringBuilder.toString() buffer copy which is significant for large templates (~600KB).
+-   */
+-  private def formatSingleLabelDirect(parsed: RuntimeFormat, valueStr: String): String = {
++  private def formatSingleLabelDirect(parsed: RuntimeFormat, valueStr: String): String =
++    if (parsed.source != null && parsed.staticChars >= 16 * 1024)
++      Platform.formatLargeSingleLabelTemplate(parsed, valueStr)
++    else formatSingleLabelChars(parsed, valueStr)
++
++  /** Assemble a single-label template into one exact-size UTF-16 character array. */
++  private[sjsonnet] def formatSingleLabelChars(parsed: RuntimeFormat, valueStr: String): String = {
+     val specCount = parsed.specBits.length
+     val valueLen = valueStr.length
++    val source = parsed.source
+     val totalLen = parsed.staticChars + specCount * valueLen
+     val buf = new Array[Char](totalLen)
+     var offset = 0
+ 
+     // Copy leading literal
+-    val source = parsed.source
+     if (source != null) {
+       val len = parsed.leadingEnd - parsed.leadingStart
+       source.getChars(parsed.leadingStart, parsed.leadingEnd, buf, offset)
+diff --git a/sjsonnet/test/src/sjsonnet/FormatTests.scala b/sjsonnet/test/src/sjsonnet/FormatTests.scala
+index 0019df5..b99a2f4 100644
+--- a/sjsonnet/test/src/sjsonnet/FormatTests.scala
++++ b/sjsonnet/test/src/sjsonnet/FormatTests.scala
+@@ -56,6 +56,19 @@ object FormatTests extends TestSuite {
+       result.isInstanceOf[Val.AsciiSafeStr] ==> false
+     }
+ 
++    test("large single-label format preserves Unicode and empty substitutions") {
++      val prefix = "café 水 " * 4096
++      val fmt = new Format.PartialApplyFmt(prefix + "%(x)s / %(x)s")
++      for (value <- Seq("", "😀\n")) {
++        val obj = Val.Obj.mk(
++          pos,
++          "x" -> new Val.Obj.ConstMember(add2 = false, Visibility.Normal, Val.Str(pos, value))
++        )
++        val result = fmt.evalRhs(obj, scope, pos).asInstanceOf[Val.Str]
++        result.str ==> (prefix + value + " / " + value)
++      }
++    }
++
+     test("simple named format combines ascii-safety across multiple keys") {
+       val safe = Val.Str.asciiSafe(pos, "safe")
+       val unsafe = Val.Str(pos, "\\")
