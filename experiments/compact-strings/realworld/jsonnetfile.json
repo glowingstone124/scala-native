@@ -1,0 +1,1 @@
+{"version": 1, "dependencies": [{"source": {"git": {"remote": "https://github.com/prometheus-operator/kube-prometheus"}}}, {"source": {"git": {"remote": "https://github.com/oracle/graal"}}}], "legacyImports": true}

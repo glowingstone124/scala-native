@@ -1,0 +1,113 @@
+Scala Native UTF-8 reference used for sjsonnet timing and RSS
+Base-commit: 65dd513df188300d0180514ad828308facc5ca61
+
+diff --git a/javalib/src/main/scala/java/lang/String.scala b/javalib/src/main/scala/java/lang/String.scala
+index 3c7279bafb2725c0b4370cde055d63379ed6e518..4be92654f6d865753b4115b22f6b25d6113a25ff 100644
+--- a/javalib/src/main/scala/java/lang/String.scala
++++ b/javalib/src/main/scala/java/lang/String.scala
+@@ -62,9 +62,29 @@ final class _String()
+   ) = {
+     this()
+     offset = 0
+-    val charBuffer = encoding.decode(ByteBuffer.wrap(data, start, length))
+-    value = charBuffer.array()
+-    count = charBuffer.length()
++    if ((encoding eq StandardCharsets.UTF_8) &&
++        start >= 0 && length >= 0 && start <= data.length - length) {
++      val chars = new Array[Char](length)
++      value = chars
++      if (length != 0) {
++        val input = data.at(start)
++        val output = chars.at(0)
++        var copied = 0
++        var byte = !input
++        while (copied < length && byte >= 0) {
++          output(copied) = byte.toChar
++          copied += 1
++          if (copied < length) byte = input(copied)
++        }
++        count =
++          if (copied == length) length
++          else _String.decodeUTF8Suffix(data, start, chars, copied)
++      }
++    } else {
++      val charBuffer = encoding.decode(ByteBuffer.wrap(data, start, length))
++      value = charBuffer.array()
++      count = charBuffer.length()
++    }
+   }
+
+   def this(
+@@ -1679,6 +1699,26 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
+ }
+
+ object _String {
++  @noinline private def decodeUTF8Suffix(
++      bytes: Array[scala.Byte],
++      start: Int,
++      chars: Array[Char],
++      prefixLength: Int
++  ): Int = {
++    // UTF-8 produces at most one UTF-16 code unit per input byte, including
++    // replacement characters. Decode the suffix into the same array.
++    val remaining = chars.length - prefixLength
++    val input = ByteBuffer.wrap(bytes, start + prefixLength, remaining)
++    val output = CharBuffer.wrap(chars, prefixLength, remaining)
++    val decoder = StandardCharsets.UTF_8.newDecoder()
++      .onMalformedInput(CodingErrorAction.REPLACE)
++      .onUnmappableCharacter(CodingErrorAction.REPLACE)
++    val result = decoder.decode(input, output, true)
++    assert(result.isUnderflow() && !input.hasRemaining())
++    decoder.flush(output)
++    output.position()
++  }
++
+   final def CASE_INSENSITIVE_ORDER: Comparator[_String] =
+     CaseInsensitiveComparator
+
+diff --git a/javalib/src/main/scala/niocharset/UTF_8.scala b/javalib/src/main/scala/niocharset/UTF_8.scala
+index 68e6852eb13ce25dd2989e00edea297be0fbecf4..6a7a6253e2ebc10d9a5c3908ab9d4c55c4d410fd 100644
+--- a/javalib/src/main/scala/niocharset/UTF_8.scala
++++ b/javalib/src/main/scala/niocharset/UTF_8.scala
+@@ -13,7 +13,7 @@ import java.nio.charset._
+
+ import scala.annotation.tailrec
+
+-import scala.scalanative.unsafe.UnsafeRichArray
++import scala.scalanative.unsafe.{Ptr, UnsafeRichArray}
+
+ private[niocharset] object UTF_8
+     extends Charset("UTF-8", Array("UTF8", "unicode-1-1-utf-8")) {
+@@ -70,6 +70,21 @@ private[niocharset] object UTF_8
+   }
+
+   private class Decoder extends CharsetDecoder(UTF_8, 1.0f, 1.0f) {
++    @inline private def decodeAscii(
++        in: Ptr[Byte],
++        out: Ptr[Char],
++        limit: Int
++    ): Int = {
++      var i = 0
++      while (i < limit) {
++        val byte = in(i)
++        if (byte < 0) return i
++        out(i) = byte.toChar
++        i += 1
++      }
++      i
++    }
++
+     def decodeLoop(in: ByteBuffer, out: CharBuffer): CoderResult = {
+       val inPtr =
+         if (in.hasPointer()) in.pointer()
+@@ -104,6 +119,10 @@ private[niocharset] object UTF_8
+             // US-ASCII repertoire
+             if (outPos == outEnd) {
+               finalize(CoderResult.OVERFLOW)
++            } else if (inPtr != null && outArray != null) {
++              val limit = Math.min(inEnd - inPos, outEnd - outPos)
++              val decoded = decodeAscii(inPtr + inPos, outArray.at(outPos), limit)
++              loop(inPos + decoded, outPos + decoded)
+             } else {
+               if (outArray != null) {
+                 outArray(outPos) = leading.toChar
