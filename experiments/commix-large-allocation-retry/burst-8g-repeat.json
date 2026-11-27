@@ -1,0 +1,137 @@
+{
+  "command": "burst",
+  "seconds": 6,
+  "mutators": 4,
+  "live_nodes": 4194304,
+  "environment": {
+    "GC_INITIAL_HEAP_SIZE": "1G",
+    "GC_MAXIMUM_HEAP_SIZE": "8G",
+    "GC_NPROCS": "8"
+  },
+  "pairs": [
+    {
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:47:52.978] [commix-startup-stock:94866] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "retry": {
+        "allocations_per_second": 2760672.0,
+        "collections": 9,
+        "committed_heap_bytes": 6074639032,
+        "missed_bursts": 13,
+        "batches": 28757,
+        "p99_ms": 0.484458,
+        "p99_9_ms": 27.72725,
+        "max_ms": 35.716041
+      }
+    },
+    {
+      "retry": {
+        "allocations_per_second": 2732640.0,
+        "collections": 9,
+        "committed_heap_bytes": 6073765232,
+        "missed_bursts": 14,
+        "batches": 28465,
+        "p99_ms": 0.58325,
+        "p99_9_ms": 25.962584,
+        "max_ms": 36.163
+      },
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:48:06.399] [commix-startup-stock:94913] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      }
+    },
+    {
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:48:07.191] [commix-startup-stock:94916] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "retry": {
+        "allocations_per_second": 2625312.0,
+        "collections": 9,
+        "committed_heap_bytes": 8589470384,
+        "missed_bursts": 34,
+        "batches": 27347,
+        "p99_ms": 0.512125,
+        "p99_9_ms": 32.222583,
+        "max_ms": 79.247792
+      }
+    },
+    {
+      "retry": {
+        "allocations_per_second": 2550624.0,
+        "collections": 8,
+        "committed_heap_bytes": 6075967208,
+        "missed_bursts": 10,
+        "batches": 26569,
+        "p99_ms": 0.841166,
+        "p99_9_ms": 26.549041,
+        "max_ms": 40.299458
+      },
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:48:22.284] [commix-startup-stock:94958] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      }
+    },
+    {
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:48:23.401] [commix-startup-stock:94969] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "retry": {
+        "allocations_per_second": 3318432.0,
+        "collections": 10,
+        "committed_heap_bytes": 6073695328,
+        "missed_bursts": 0,
+        "batches": 34567,
+        "p99_ms": 0.450708,
+        "p99_9_ms": 26.754875,
+        "max_ms": 30.215458
+      }
+    },
+    {
+      "retry": {
+        "allocations_per_second": 3067680.0,
+        "collections": 9,
+        "committed_heap_bytes": 6074988552,
+        "missed_bursts": 18,
+        "batches": 31955,
+        "p99_ms": 0.460375,
+        "p99_9_ms": 26.925,
+        "max_ms": 34.785791
+      },
+      "stock": {
+        "allocations_per_second": 3115488.0,
+        "collections": 10,
+        "committed_heap_bytes": 6075897304,
+        "missed_bursts": 14,
+        "batches": 32453,
+        "p99_ms": 0.429875,
+        "p99_9_ms": 24.525083,
+        "max_ms": 34.415541
+      }
+    }
+  ],
+  "summary": {
+    "stock": {
+      "completed_runs": 1,
+      "attempted_runs": 6,
+      "median_allocations_per_second": 3115488.0,
+      "missed_bursts": 14,
+      "batches": 32453,
+      "p99_ms": 0.429875,
+      "p99_9_ms": 24.525083,
+      "max_ms": 34.415541
+    },
+    "retry": {
+      "completed_runs": 6,
+      "attempted_runs": 6,
+      "median_allocations_per_second": 2746656.0,
+      "missed_bursts": 89,
+      "batches": 177660,
+      "p99_ms": 0.580125,
+      "p99_9_ms": 26.976584,
+      "max_ms": 79.247792
+    }
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "command": "burst",
+  "seconds": 6,
+  "mutators": 4,
+  "live_nodes": 4194304,
+  "environment": {
+    "GC_INITIAL_HEAP_SIZE": "1G",
+    "GC_MAXIMUM_HEAP_SIZE": "8G",
+    "GC_NPROCS": "8"
+  },
+  "pairs": [
+    {
+      "stock": {
+        "allocations_per_second": 3448992.0,
+        "collections": 10,
+        "committed_heap_bytes": 6075198264,
+        "missed_bursts": 2,
+        "batches": 35927,
+        "p99_ms": 0.5375,
+        "p99_9_ms": 24.312291,
+        "max_ms": 29.802042
+      },
+      "lazy": {
+        "exit_status": -6,
+        "stderr": "[21:29:15.033] [commix-startup-lazy:74788] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "retry": {
+        "allocations_per_second": 3395616.0,
+        "collections": 9,
+        "committed_heap_bytes": 8589680096,
+        "missed_bursts": 8,
+        "batches": 35371,
+        "p99_ms": 0.507916,
+        "p99_9_ms": 6.585417,
+        "max_ms": 34.727042
+      }
+    },
+    {
+      "lazy": {
+        "exit_status": -6,
+        "stderr": "[21:29:22.026] [commix-startup-lazy:74806] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "retry": {
+        "allocations_per_second": 3682368.0,
+        "collections": 10,
+        "committed_heap_bytes": 6073765232,
+        "missed_bursts": 0,
+        "batches": 38358,
+        "p99_ms": 0.389125,
+        "p99_9_ms": 24.929584,
+        "max_ms": 33.647208
+      },
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:29:31.844] [commix-startup-stock:74818] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      }
+    },
+    {
+      "retry": {
+        "allocations_per_second": 3688608.0,
+        "collections": 10,
+        "committed_heap_bytes": 6074534176,
+        "missed_bursts": 4,
+        "batches": 38423,
+        "p99_ms": 0.389291,
+        "p99_9_ms": 27.392375,
+        "max_ms": 33.462166
+      },
+      "stock": {
+        "exit_status": -6,
+        "stderr": "[21:29:39.103] [commix-startup-stock:74828] [ScalaNative GC|Error] ScalaNative: Unhandled signal 11 triggered when accessing memory address 0x0, code=2\n"
+      },
+      "lazy": {
+        "allocations_per_second": 4041984.0,
+        "collections": 11,
+        "committed_heap_bytes": 6074639032,
+        "missed_bursts": 0,
+        "batches": 42104,
+        "p99_ms": 0.366,
+        "p99_9_ms": 25.151,
+        "max_ms": 32.468417
+      }
+    },
+    {
+      "stock": {
+        "allocations_per_second": 3828192.0,
+        "collections": 11,
+        "committed_heap_bytes": 6075093408,
+        "missed_bursts": 2,
+        "batches": 39877,
+        "p99_ms": 0.372708,
+        "p99_9_ms": 26.795792,
+        "max_ms": 35.007
+      },
+      "lazy": {
+        "allocations_per_second": 3914976.0,
+        "collections": 11,
+        "committed_heap_bytes": 6075477880,
+        "missed_bursts": 0,
+        "batches": 40781,
+        "p99_ms": 0.362375,
+        "p99_9_ms": 23.661291,
+        "max_ms": 30.295625
+      },
+      "retry": {
+        "allocations_per_second": 3798816.0,
+        "collections": 10,
+        "committed_heap_bytes": 8589819904,
+        "missed_bursts": 16,
+        "batches": 39571,
+        "p99_ms": 0.399333,
+        "p99_9_ms": 27.530875,
+        "max_ms": 68.585125
+      }
+    }
+  ],
+  "summary": {
+    "stock": {
+      "completed_runs": 2,
+      "attempted_runs": 4,
+      "median_allocations_per_second": 3638592.0,
+      "missed_bursts": 4,
+      "batches": 75804,
+      "p99_ms": 0.446333,
+      "p99_9_ms": 24.783916,
+      "max_ms": 35.007
+    },
+    "lazy": {
+      "completed_runs": 2,
+      "attempted_runs": 4,
+      "median_allocations_per_second": 3978480.0,
+      "missed_bursts": 0,
+      "batches": 82885,
+      "p99_ms": 0.364208,
+      "p99_9_ms": 24.691167,
+      "max_ms": 32.468417
+    },
+    "retry": {
+      "completed_runs": 4,
+      "attempted_runs": 4,
+      "median_allocations_per_second": 3685488.0,
+      "missed_bursts": 28,
+      "batches": 151723,
+      "p99_ms": 0.423625,
+      "p99_9_ms": 24.692125,
+      "max_ms": 68.585125
+    }
+  }
+}

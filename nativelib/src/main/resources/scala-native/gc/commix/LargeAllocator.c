@@ -9,6 +9,7 @@
 #include "State.h"
 #include "Sweeper.h"
 #include "shared/Log.h"
+#include "shared/ScalaNativeGC.h"
 #include "immix_commix/headers/ObjectHeader.h"
 #include "shared/ThreadUtil.h"
 
@@ -205,10 +206,14 @@ word_t *LargeAllocator_lazySweep(LargeAllocator *largeAllocator, Heap *heap,
     while (object == NULL && !Sweeper_IsSweepDone(heap)) {
         object = LargeAllocator_tryAlloc(largeAllocator, size);
         if (object == NULL) {
+            scalanative_GC_yield();
             thread_yield();
             atomic_thread_fence(memory_order_acquire);
         }
     }
+    // Coalescing and heap growth can publish free blocks as the sweep ends.
+    if (object == NULL)
+        object = LargeAllocator_tryAlloc(largeAllocator, size);
     Stats_RecordTime(stats, end_ns);
     Stats_RecordEvent(stats, event_sweep, start_ns, end_ns);
     return object;
@@ -219,39 +224,41 @@ word_t *LargeAllocator_Alloc(Heap *heap, uint32_t size) {
     assert(size % ALLOCATION_ALIGNMENT == 0);
     assert(size >= MIN_BLOCK_SIZE);
     LargeAllocator *largeAllocator = &currentMutatorThread->largeAllocator;
-    word_t *object = LargeAllocator_tryAlloc(largeAllocator, size);
-    if (object != NULL) {
-    done:
-        assert(object != NULL);
-        assert(Heap_IsWordInHeap(heap, (word_t *)object));
-        return object;
-    }
-
-    if (!Sweeper_IsSweepDone(heap)) {
-        object = LargeAllocator_lazySweep(largeAllocator, heap, size);
+    word_t *object;
+    while (true) {
+        object = LargeAllocator_tryAlloc(largeAllocator, size);
         if (object != NULL)
-            goto done;
-    }
+            break;
 
-    Heap_Collect(heap);
+        if (!Sweeper_IsSweepDone(heap)) {
+            object = LargeAllocator_lazySweep(largeAllocator, heap, size);
+            if (object != NULL)
+                break;
+        }
 
-    object = LargeAllocator_tryAlloc(largeAllocator, size);
-    if (object != NULL)
-        goto done;
+        // Another mutator started a collection. Retry against its sweep.
+        if (!Heap_Collect(heap))
+            continue;
 
-    if (!Sweeper_IsSweepDone(heap)) {
-        object = LargeAllocator_lazySweep(largeAllocator, heap, size);
+        object = LargeAllocator_tryAlloc(largeAllocator, size);
+        if (object == NULL) {
+            if (!Sweeper_IsSweepDone(heap))
+                object = LargeAllocator_lazySweep(largeAllocator, heap, size);
+            else
+                object = LargeAllocator_tryAlloc(largeAllocator, size);
+        }
         if (object != NULL)
-            goto done;
+            break;
+
+        size_t increment = MathUtils_DivAndRoundUp(size, BLOCK_TOTAL_SIZE);
+        uint32_t pow2increment = 1U << MathUtils_Log2Ceil(increment);
+        Heap_Grow(heap, pow2increment);
+        // A competing mutator can consume the newly grown free blocks.
+        // Retry allocation without returning a null pointer to the caller.
     }
 
-    size_t increment = MathUtils_DivAndRoundUp(size, BLOCK_TOTAL_SIZE);
-    uint32_t pow2increment = 1U << MathUtils_Log2Ceil(increment);
-    Heap_Grow(heap, pow2increment);
-
-    object = LargeAllocator_tryAlloc(largeAllocator, size);
-
-    goto done;
+    assert(Heap_IsWordInHeap(heap, (word_t *)object));
+    return object;
 }
 
 #endif

@@ -227,11 +227,11 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     mutex_init(&heap->lock);
 }
 
-void Heap_Collect(Heap *heap) {
+bool Heap_Collect(Heap *heap) {
     MutatorThread *mutatorThread = currentMutatorThread;
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     if (!Synchronizer_acquire())
-        return;
+        return false;
     while (!Sweeper_IsSweepDone(heap)) {
         // Unlock mutator threads list to allow registration of new threads
         // WriteLock has higher priority then ReadLock - it does NOT wait until
@@ -271,6 +271,7 @@ void Heap_Collect(Heap *heap) {
                               GC_MutatorThreadState_Managed);
 #endif
     WeakReferences_InvokeGCFinishedCallback();
+    return true;
 }
 
 bool Heap_shouldGrow(Heap *heap) {
