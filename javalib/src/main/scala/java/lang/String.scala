@@ -48,22 +48,22 @@ final class _String()
 
   private def initChars(chars: Array[Char], start: Int, length: Int): Unit = {
     if (length == 0) return
-    val src = chars.at(start)
     var latin = 0
-    while (latin < length && src(latin) <= 0xff) latin += 1
+    while (latin < length && chars(start + latin) <= 0xff) latin += 1
     coder = if (latin == length) 0 else 1
     count = length
+    // Reading through chars below keeps the source array live across allocation.
     value = _String.allocateBytes(length, coder)
-    val dest = value.at(0)
+    val dest = value
     var i = 0
     if (coder == 0) {
       while (i < length) {
-        dest(i) = src(i).toByte
+        dest(i) = chars(start + i).toByte
         i += 1
       }
     } else {
       while (i < length) {
-        val ch = src(i)
+        val ch = chars(start + i)
         dest(i * 2) = ch.toByte
         dest(i * 2 + 1) = (ch >> 8).toByte
         i += 1
